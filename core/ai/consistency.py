@@ -30,14 +30,35 @@ def run_votes(
     client: LlmClient, prompt: str, schema: dict[str, Any], runs: int, temperature: float
 ) -> Votes:
     votes = Votes()
-    for i in range(runs):
+    if runs <= 1:
         try:
-            votes.outputs.append(
-                client.generate_json(prompt, schema, temperature=temperature, seed=1000 + i)
-            )
+            votes.outputs.append(client.generate_json(prompt, schema, temperature=temperature, seed=1000))
             votes.models.append(result_provider(client))
         except LlmError as e:
             votes.errors.append(str(e))
+        return votes
+
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    def _one(i: int) -> tuple[int, dict[str, Any] | None, str, str | None]:
+        try:
+            out = client.generate_json(prompt, schema, temperature=temperature, seed=1000 + i)
+            return i, out, result_provider(client), None
+        except LlmError as e:
+            return i, None, "", str(e)
+
+    slots: list[tuple[dict[str, Any] | None, str, str | None]] = [None] * runs  # type: ignore[list-item]
+    with ThreadPoolExecutor(max_workers=runs, thread_name_prefix="vote") as pool:
+        for fut in as_completed({pool.submit(_one, i): i for i in range(runs)}):
+            i, out, model, err = fut.result()
+            slots[i] = (out, model, err)
+
+    for out, model, err in slots:
+        if err is not None:
+            votes.errors.append(err)
+        else:
+            votes.outputs.append(out)  # type: ignore[arg-type]
+            votes.models.append(model)
     return votes
 
 

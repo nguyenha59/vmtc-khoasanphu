@@ -80,7 +80,7 @@ def build_exports(
     dups: list[str] = []
     for r in ordered:
         k = format_phone(r.phone, "local")
-        if k in seen and (seen[k].status != "confirmed" or r.status != "confirmed"):
+        if k in seen:
             dups.append(mask_phone(k))
         else:
             seen[k] = r

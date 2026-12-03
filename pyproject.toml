@@ -21,6 +21,7 @@ dependencies = [
   "fastapi>=0.115,<1",
   "uvicorn>=0.30",
   "python-multipart>=0.0.9",
+  "itsdangerous>=2.1",  # ký cookie phiên đăng nhập (api/deps.py)
   "defusedxml>=0.7",  # openpyxl tự dùng khi có: chống bom XML trong file .xlsx tải lên
 ]
 
@@ -54,3 +55,5 @@ ignore = ["E501"]
 [tool.ruff.lint.per-file-ignores]
 # FastAPI: Depends(...) trong tham số mặc định là cách viết chuẩn.
 "api/**" = ["B008"]
+# Script dev: phải đặt env vars trước khi import module dự án.
+"scripts/bench_perf.py" = ["E402"]

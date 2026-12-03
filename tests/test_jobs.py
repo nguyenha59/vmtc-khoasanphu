@@ -79,6 +79,90 @@ def test_retry_unsent_red(db, alerts_db):
         assert s.query(Alert).filter_by(level="red").one().sent_at is not None
 
 
+
+def test_unhandled_red_is_reminded_then_escalated_once(db, alerts_db):
+    """Rà soát 20/11/2026 (L2): ca đỏ đã gửi mà vẫn "Chưa xử lý" → nhắc lại sau 30', báo bác sĩ trực sau 120'."""
+    from core.models import Alert
+
+    assert jobs.retry_unsent_red(jobs.now()) == 1  # gửi lần đầu
+    with db.session_scope() as s:
+        created = s.query(Alert).filter_by(level="red").one().created_at
+    assert jobs.remind_unhandled_red(created + timedelta(minutes=20)) == 0
+    assert jobs.remind_unhandled_red(created + timedelta(minutes=31)) == 1
+    assert "NHẮC LẠI" in alerts_db.sent[-1].reminder
+    assert jobs.remind_unhandled_red(created + timedelta(minutes=40)) == 0  # mỗi mốc một lần
+    assert jobs.remind_unhandled_red(created + timedelta(minutes=121)) == 1
+    assert "BÁC SĨ TRỰC" in alerts_db.sent[-1].reminder
+    assert jobs.remind_unhandled_red(created + timedelta(hours=5)) == 0
+
+
+def test_closed_red_is_not_reminded_and_late_start_sends_highest_stage_only(db, alerts_db):
+    from core.models import Alert
+
+    jobs.retry_unsent_red(jobs.now())
+    with db.session_scope() as s:
+        created = s.query(Alert).filter_by(level="red").one().created_at
+    n0 = len(alerts_db.sent)
+    assert jobs.remind_unhandled_red(created + timedelta(hours=3)) == 1  # máy chủ bật lại muộn: chỉ 1 tin
+    assert len(alerts_db.sent) == n0 + 1 and "BÁC SĨ TRỰC" in alerts_db.sent[-1].reminder
+    with db.session_scope() as s:
+        s.query(Alert).filter_by(level="red").one().status = "closed"
+    assert jobs.remind_unhandled_red(created + timedelta(hours=6)) == 0
+
+
+def _handle(db, status: str, at):  # noqa: ANN001, ANN202 – ghi xử trí như màn Cảnh báo, đặt thời điểm cho test
+    from core.alerts import handle_alert
+    from core.models import Alert
+
+    with db.session_scope() as s:
+        aid = s.query(Alert).filter_by(level="red").one().id
+        handle_alert(s, aid, None, status=status, note="Synthetic", final_level=None)
+        s.query(Alert).filter_by(id=aid).one().handled_at = at
+
+
+def test_escalated_after_all_open_reminders_still_reminds_doctor(db, alerts_db):
+    """Rà soát lần 4 (L8): đã nhắc đủ 30' + 120' khi "Chưa xử lý", chuyển bác sĩ ở phút 130 → bác sĩ vẫn được nhắc
+    (mốc tính lại từ lúc chuyển)."""
+    from core.models import Alert
+
+    jobs.retry_unsent_red(jobs.now())
+    with db.session_scope() as s:
+        created = s.query(Alert).filter_by(level="red").one().created_at
+    assert jobs.remind_unhandled_red(created + timedelta(minutes=31)) == 1
+    assert jobs.remind_unhandled_red(created + timedelta(minutes=121)) == 1
+    _handle(db, "escalated", created + timedelta(minutes=130))
+    assert jobs.remind_unhandled_red(created + timedelta(minutes=150)) == 0  # mới chuyển 20'
+    assert jobs.remind_unhandled_red(created + timedelta(minutes=161)) == 1
+    assert "chờ bác sĩ" in alerts_db.sent[-1].reminder.lower()
+    assert jobs.remind_unhandled_red(created + timedelta(minutes=251)) == 1
+    assert "BÁC SĨ TRỰC" in alerts_db.sent[-1].reminder
+    assert jobs.remind_unhandled_red(created + timedelta(hours=8)) == 0
+
+
+def test_called_but_not_closed_is_reminded(db, alerts_db):
+    """L8: điều dưỡng chỉ bấm "Lưu" (thai phụ không nghe máy) – ca "Đã gọi" chưa đóng vẫn được nhắc."""
+    from core.models import Alert
+
+    jobs.retry_unsent_red(jobs.now())
+    with db.session_scope() as s:
+        created = s.query(Alert).filter_by(level="red").one().created_at
+    _handle(db, "called", created + timedelta(minutes=10))
+    assert jobs.remind_unhandled_red(created + timedelta(minutes=35)) == 0  # 25' kể từ lúc gọi
+    assert jobs.remind_unhandled_red(created + timedelta(minutes=41)) == 1
+    assert "đã gọi nhưng chưa xong" in alerts_db.sent[-1].reminder.lower()
+
+
+def test_escalated_red_waiting_for_doctor_is_reminded(db, alerts_db):
+    """Rà soát lần 3 (L2 phần còn lại): ca đã chuyển "Chờ bác sĩ" mà bác sĩ chưa quyết định cũng được nhắc."""
+    from core.models import Alert
+
+    jobs.retry_unsent_red(jobs.now())
+    with db.session_scope() as s:
+        red = s.query(Alert).filter_by(level="red").one()
+        red.status, created = "escalated", red.created_at
+    assert jobs.remind_unhandled_red(created + timedelta(minutes=31)) == 1
+    assert "chờ bác sĩ" in alerts_db.sent[-1].reminder.lower()
+
 def test_purge_all_removes_old_exports(tmp_path, rules):
     from core.retention import purge_all
 

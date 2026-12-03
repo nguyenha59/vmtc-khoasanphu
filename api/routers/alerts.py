@@ -158,6 +158,8 @@ def list_alerts(include_closed: bool = False, user: CurrentUser = Depends(requir
     per_patient = Counter(i["code"] for i in items if i["status"] != "closed")
     for i in items:
         i["patient_open"] = per_patient.get(i["code"], 0)
+    audit.log("view_alerts", "alert", None, {"n_active": len(active), "n_closed_shown": min(len(closed), CLOSED_LIMIT)},
+              user_id=user.user_id)
     rules = load_rules()
     # Bộ đếm = số ca CHƯA ĐÓNG đang hiện (mở, đã gọi, chờ bác sĩ) – khớp với danh sách, không chỉ trạng thái "open".
     return {"items": items, "hidden_closed": hidden_closed,
@@ -187,6 +189,8 @@ def downgrade_reviews(user: CurrentUser = Depends(require("review_downgrades")))
                   "final_level": a.final_level, "final_label": FINAL_LEVELS.get(a.final_level or "", ""),
                   "note": a.note or "", "handled_at": _iso(a.handled_at), "by": names.get(a.handled_by or 0, "")}
                  for r, a, asm, _resp, p in rows]
+        audit.log("view_downgrade_reviews", "alert_review", None, {"count": len(items)},
+                  user_id=user.user_id, session=s)
     return {"items": items, "sample_rate": load_rules()["alert_review"]["downgrade_sample_rate"]}
 
 
@@ -278,23 +282,23 @@ def reveal_phone(alert_id: int, user: CurrentUser = Depends(require("reveal_phon
         a, _asm, _resp, p = _load(s, alert_id)
         phone = patient_phone(p)
         audit.log("reveal_phone", "patient", p.code, {"alert_id": alert_id}, user_id=user.user_id, session=s)
-        if a.status == "open":
-            try:
-                handle_alert(s, alert_id, user.user_id, status="called", note=a.note or "", final_level=None)
-            except StaleAlert:
-                pass  # người khác vừa xử lý – vẫn hiện số (đã ghi nhật ký), không đổi trạng thái
+        # Rà soát 20/11/2026 (L3): hiện số KHÔNG tự chuyển "Đã gọi" (chưa chắc đã gọi được) – ca đỏ vẫn ở nhóm
+        # "Chưa xử lý" tới khi điều dưỡng ghi kết quả cuộc gọi (Ghi xử trí → Lưu / Lưu & đóng).
         version = a.version or 0
     return {"phone": phone, "version": version}
 
 
 @router.post("/{alert_id}/escalate")
 def escalate(alert_id: int, user: CurrentUser = Depends(require("handle_alerts"))) -> dict:
-    with session_scope() as s:
-        a, *_ = _load(s, alert_id)
-        if a.status == "closed":
-            raise HTTPException(409, "Cảnh báo đã đóng.")
-        escalate_alert(s, alert_id, user.user_id, a.note or "")
-        version = a.version or 0
+    try:
+        with session_scope() as s:
+            a, *_ = _load(s, alert_id)
+            if a.status == "closed":
+                raise HTTPException(409, "Cảnh báo đã đóng.")
+            escalate_alert(s, alert_id, user.user_id, a.note or "")
+            version = a.version or 0
+    except StaleAlert as e:
+        raise HTTPException(409, str(e)) from e
     return {"ok": True, "version": version}
 
 
@@ -344,7 +348,8 @@ def handle(alert_id: int, body: HandleIn, user: CurrentUser = Depends(require("h
         raise HTTPException(422, str(e)) from e
     status = ("awaiting_doctor" if {"awaiting_doctor", "escalated"} & set(results.values())
               else ("closed" if body.close else "called"))
-    return {"ok": True, "status": status, "results": results}
+    return {"ok": True, "status": status, "results": results,
+            "version": _a.version or 0, "note": body.note}
 
 
 @router.post("/digest")

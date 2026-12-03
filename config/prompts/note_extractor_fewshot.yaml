@@ -21,7 +21,7 @@ examples:
     risk_flags: []
     asks_confirmation: false
     evidence: Thai 38w
-- note: liên hệ người nhà 0997206227
+- note: liên hệ người nhà [SĐT]
   output:
     explicit_arrival_time: null
     minutes_early: null
@@ -30,7 +30,7 @@ examples:
     ga_days: null
     risk_flags: []
     asks_confirmation: false
-    evidence: liên hệ người nhà 0997206227
+    evidence: liên hệ người nhà [SĐT]
 - note: BS hẹn đến 9h lấy máu
   output:
     explicit_arrival_time: 09:00

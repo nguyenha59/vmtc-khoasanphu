@@ -38,10 +38,13 @@ CONSENT_VI = {"none": "Chưa ghi nhận", "granted": "Đã đồng ý", "withdra
 
 
 def _find(s: Any, q: str) -> Patient:
-    p = s.scalar(select(Patient).where(or_(Patient.code == q.strip(), Patient.pid == q.strip())))
-    if p is None:
+    q_ = q.strip()
+    results = s.scalars(select(Patient).where(or_(Patient.code == q_, Patient.pid == q_))).all()
+    if not results:
         raise HTTPException(404, "Không tìm thấy thai phụ. Kiểm tra lại mã R#### hoặc PID.")
-    return p
+    if len(results) > 1:
+        raise HTTPException(409, "Truy vấn khớp nhiều hồ sơ – thử lại với mã R#### hoặc PID chính xác hơn.")
+    return results[0]
 
 
 @router.get("/recent")
@@ -66,6 +69,19 @@ def _visits(s: Any, p: Patient, today: date) -> list[dict[str, Any]]:
     if not appts:
         return []
     days = {a.appt_date for a in appts}
+    # Tuổi thai lưu từ ghi chú bác sĩ (NoteExtraction) → không tính lại từ EDD hiện tại (tránh sai khi bắt đầu thai kỳ mới).
+    from core.models import NoteExtraction
+    stored_ga: dict[int, tuple[int, int]] = {
+        ne.appointment_id: (ne.ga_weeks, ne.ga_days)
+        for ne in s.scalars(
+            select(NoteExtraction).where(
+                NoteExtraction.appointment_id.in_([a.id for a in appts]),
+                NoteExtraction.ga_weeks.is_not(None),
+                NoteExtraction.ga_days.is_not(None),
+            )
+        )
+        if ne.ga_weeks is not None and ne.ga_days is not None
+    }
     came = {d: t for d, t in s.execute(select(Arrival.visit_date, func.min(Arrival.checkin_time))
                                        .where(Arrival.pid == p.pid, Arrival.visit_date.in_(days))
                                        .group_by(Arrival.visit_date)).all()}
@@ -85,7 +101,7 @@ def _visits(s: Any, p: Patient, today: date) -> list[dict[str, Any]]:
     dates_asc = sorted(days)
     out = []
     for a in appts:
-        ga = ga_on(p, a.appt_date)
+        ga = stored_ga.get(a.id) or ga_on(p, a.appt_date)
         if a.appt_date >= today:
             attend, attend_label = "upcoming", "Sắp tới"
         elif a.appt_date in came:

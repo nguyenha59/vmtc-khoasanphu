@@ -195,7 +195,7 @@ def test_3_form_to_red_alert_to_closed(env):
     f = c.get(f"/api/public/form/{token}")
     assert f.status_code == 200, f.text
     form = f.json()
-    assert form["code"] == code and "full_name" not in form
+    assert "code" not in form and "full_name" not in form  # không lộ mã thai phụ (B7)
     keys = {q["key"] for q in form["questions"]}
     assert "C1" in keys
     answers = {q["key"]: "Không" for q in form["questions"] if q["type"] == "yesno"}
@@ -231,7 +231,10 @@ def test_3_form_to_red_alert_to_closed(env):
     assert ph.status_code == 200 and ph.json()["phone"].startswith("0")
     assert _audit("reveal_phone", code) >= 1
     status = {i["id"]: i["status"] for i in c.get("/api/alerts").json()["items"]}
-    assert status[aid] == "called"
+    assert status[aid] == "open"  # hiện số không tự chuyển "Đã gọi" (L3)
+    ver = c.get(f"/api/alerts/{aid}").json().get("version")
+    called = c.post(f"/api/alerts/{aid}/handle", json={"note": "Đã gọi, chị nghe máy", "close": False, "version": ver})
+    assert called.status_code == 200 and called.json()["status"] == "called", called.text
     assert c.post(f"/api/alerts/{aid}/escalate").status_code == 200
     h = c.post(f"/api/alerts/{aid}/handle", json={"note": "Đã gọi, hẹn vào khám ngay", "final_level": "keep_red", "close": True})
     assert h.status_code == 200 and h.json()["status"] == "awaiting_doctor"  # giữ đỏ → chờ bác sĩ, chưa đóng
@@ -295,6 +298,18 @@ def test_5_propose_then_doctor_approves(env):
     pending = c.get("/api/config").json()["pending"]
     ch = next(p for p in pending if p["key"] == key)
     assert c.post(f"/api/config/changes/{ch['id']}/approve").status_code == 403
+
+    # Seed EvalRun đạt ngưỡng để blocking_gate không chặn approve (demo DB có run cũ chưa đạt).
+    from core.db import now as _now, session_scope
+    from core.models import EvalRun
+
+    _passing = {
+        "rules_plus_ai": {"red_sensitivity": 1.0, "under_triage": 0, "false_alarm_rate": 0.0, "green_to_red_rate": 0.0},
+        "redteam": {"red_sensitivity": 1.0, "under_triage": 0, "false_alarm_rate": 0.0, "by_group": {}},
+    }
+    with session_scope() as s:
+        s.add(EvalRun(ts=_now(), dataset="forms", model="mock:e2e-pass",
+                      rules_version="0.0.0", metrics=_passing))
 
     _login(c, "doctor")
     ap = c.post(f"/api/config/changes/{ch['id']}/approve")

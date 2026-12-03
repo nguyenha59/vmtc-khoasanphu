@@ -66,7 +66,7 @@ def build_states(s: Session, today: date, rules: Rules | None = None) -> list[Pa
         sent.setdefault(pid_, []).append((code, d))
     answered: dict[int, set[str]] = {}
     for pid_, code, at in s.execute(select(FormResponse.patient_id, FormResponse.form_code, FormResponse.submitted_at)
-                                    .where(FormResponse.patient_id.in_(ids))):
+                                    .where(FormResponse.patient_id.in_(ids), FormResponse.source != "demo")):
         if pid_ in start and at is not None and at < start[pid_]:
             continue
         answered.setdefault(pid_, set()).add(code)
@@ -222,6 +222,9 @@ def _no_longer_sendable(s: Session, p: Patient | None, fs: FormSchedule | str, t
     if p.delivery_date is not None and p.delivery_date <= today and prenatal_link_closed(code, p.delivery_date, p.edd,
                                                                                         postpartum):
         return "Đã sinh – dừng form thai kỳ"
+    # Module M- chỉ gửi khi bệnh nhân còn trong diện theo dõi module đó.
+    if code.startswith("M-") and code not in (p.risk_groups or []):
+        return f"Dừng theo dõi module {code}"
     return None
 
 
@@ -349,10 +352,11 @@ def module_call_list(s: Session, at: datetime, hours: int) -> list[tuple[Patient
     for p in s.scalars(select(Patient).where(Patient.consent_status == "granted")):
         if not any(c.startswith("M-") for c in (p.risk_groups or [])):
             continue
+        active_modules = {c for c in (p.risk_groups or []) if c.startswith("M-")}
         toks = [t for t in s.scalars(select(FormToken).where(FormToken.patient_id == p.id,
                                                              ~FormToken.token.like(f"{DEMO_PREFIX}%"))
                                      .order_by(FormToken.created_at.desc()).limit(10))
-                if any(c.startswith("M-") for c in token_form_codes(s, t))][:2]
+                if any(c in active_modules for c in token_form_codes(s, t))][:2]
         if len(toks) == 2 and all(t.used_at is None and t.created_at <= at - timedelta(hours=hours) for t in toks):
             out.append((p, ["+".join(token_form_codes(s, t)) for t in toks]))
     return out

@@ -373,6 +373,8 @@ def reopen_from_review(s: Session, review_id: int, user_id: int | None) -> int:
     a = s.get(Alert, r.alert_id)
     assert a is not None
     a.status, a.version = "escalated", (a.version or 0) + 1
+    # Reset handled_at → nhắc lại bắt đầu từ lúc mở lại (không tính khoảng thời gian trước khi đóng).
+    a.handled_at = now()
     s.add(AlertReview(alert_id=a.id, kind="doctor_decision", status="pending", created_at=now()))
     audit.log("reopen_alert", "alert", a.id, {"from_review": review_id}, user_id=user_id, session=s)
     return a.id

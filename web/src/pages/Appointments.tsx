@@ -29,6 +29,7 @@ const WHY_VI: Record<string, string> = {
 type PlanList = {
   date: string; waiting_label: string; items: Plan[]; counts: { total: number; need: number; auto: number; merged: number };
   invalid_phones: string[]; exports: string[]; samples: string[]; llm: { provider: string; model: string };
+  stale_calculation: string | null;
 };
 type PlanDetail = Plan & {
   pid: string; merged_from: number[]; conflict_detail: string; masked_note: string; rule_applied: string; notes: string[];
@@ -105,6 +106,7 @@ export function Appointments() {
   });
 
   const data = q.data;
+  const staleCalculation = !!data?.stale_calculation;
   const items = data?.items ?? [];
   const lists: Record<string, Plan[]> = {
     need: items.filter((p) => p.status === "needs_review"),
@@ -154,6 +156,12 @@ export function Appointments() {
         {result?.ok && rowIssues.length === 0 && <Alert mt="md" color="ok" icon={<IconCheck size={18} />}>Kiểm tra file: đạt, không có cảnh báo.</Alert>}
       </Paper>
 
+      {staleCalculation && (
+        <Alert mb="lg" color="warn" title="Cần tính lại lịch hẹn" icon={<IconAlertTriangle size={18} />}>
+          {data!.stale_calculation}
+        </Alert>
+      )}
+
       {q.isLoading ? <Skeleton h={300} radius="lg" /> : !items.length ? (
         <Paper p="xl"><Text c="dimmed" ta="center">Chưa có lịch hẹn cho ngày {dayjs(d).format("DD/MM/YYYY")}. Tải file HIS ở trên.</Text></Paper>
       ) : (
@@ -202,9 +210,13 @@ export function Appointments() {
               <Text size="sm" c="dimmed">File lịch OH kèm loại khám, dịch vụ dự kiến, giờ đến, cách tính và căn cứ (nguồn) – cho lễ tân / điều dưỡng.</Text>
               <Group gap="xs">
                 <Button component="a" href={`/api/appointments/arrivals-xlsx?d=${d}&mode=full`} variant="light"
-                  disabled={!can("export_worldsms")} leftSection={<IconDownload size={16} />}>Bản 1: tiếp đón 15' + dịch vụ</Button>
+                  disabled={staleCalculation || !can("export_worldsms")} aria-disabled={staleCalculation || !can("export_worldsms")}
+                  onClick={(e) => { if (staleCalculation || !can("export_worldsms")) e.preventDefault(); }}
+                  leftSection={<IconDownload size={16} />}>Bản 1: tiếp đón 15' + dịch vụ</Button>
                 <Button component="a" href={`/api/appointments/arrivals-xlsx?d=${d}&mode=services_only`} variant="light"
-                  disabled={!can("export_worldsms")} leftSection={<IconDownload size={16} />}>Bản 2: chỉ thời gian dịch vụ</Button>
+                  disabled={staleCalculation || !can("export_worldsms")} aria-disabled={staleCalculation || !can("export_worldsms")}
+                  onClick={(e) => { if (staleCalculation || !can("export_worldsms")) e.preventDefault(); }}
+                  leftSection={<IconDownload size={16} />}>Bản 2: chỉ thời gian dịch vụ</Button>
               </Group>
             </Group>
           </Paper>
@@ -221,7 +233,7 @@ export function Appointments() {
                 <Group gap="xs"><ThemeIcon color="warn" variant="light"><IconLock size={16} /></ThemeIcon>
                   <Text size="sm">Còn <b>{data!.counts.need}</b> ca “Cần xác nhận” – xác nhận hết để mở khóa xuất file.</Text></Group>
               ) : <Text size="sm" c="dimmed">Đã xác nhận hết. Xuất 2 file: khách Việt Nam và khách nước ngoài.</Text>}
-              <Button leftSection={<IconFileSpreadsheet size={18} />} disabled={!!data!.counts.need || !can("export_worldsms")}
+              <Button leftSection={<IconFileSpreadsheet size={18} />} disabled={staleCalculation || !!data!.counts.need || !can("export_worldsms")}
                 loading={exp.isPending} onClick={() => exp.mutate()}>Xuất 2 file</Button>
             </Group>
             {data!.exports.length > 0 && (
@@ -320,7 +332,7 @@ function PlanDrawer({ id, d, waiting, onClose, onDone }: { id: number | null; d:
                 <Text size="xs" c="dimmed" mt={4}>Mức chắc chắn của AI: {p.confidence !== null ? `${Math.round(p.confidence * 100)}%` : "—"}</Text>
                 {p.ga_inconsistent && <Alert mt="xs" color="warn" variant="light">Tuần thai AI đọc lệch &gt; 2 tuần so với lần khám trước – không dùng để chọn form.</Alert>}
               </>
-            ) : <Text size="sm" c={p.ai_status === "failed" || p.ai_status === "mask_failed" ? "warn.8" : "dimmed"}>
+            ) : <Text size="sm" c={["failed", "mask_failed", "ner_unavailable"].includes(p.ai_status ?? "") ? "warn.8" : "dimmed"}>
                 {p.ai_status_label || "Không gọi AI."}</Text>}
           </Box>
 

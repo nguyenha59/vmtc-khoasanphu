@@ -19,6 +19,8 @@ class ExcelSmsChannel:
         self.out_dir = out_dir or work_dir("exports")
 
     def send_batch(self, template_code: str, rows: list[SmsRow]) -> SendResult:
+        if not rows:
+            return SendResult(channel=self.name, template=template_code)
         keys: list[str] = []
         for r in rows:
             for k in r.params:
@@ -28,7 +30,8 @@ class ExcelSmsChannel:
                           columns=["Số điện thoại", *keys])
         data = df_to_xlsx_bytes(df)
         self.out_dir.mkdir(parents=True, exist_ok=True)
-        path = self.out_dir / f"{template_code}_{datetime.now(TZ):%Y-%m-%d_%H%M%S}.xlsx"
+        ts = datetime.now(TZ)
+        path = self.out_dir / f"{template_code}_{ts:%Y-%m-%d_%H%M%S}_{ts.microsecond:06d}.xlsx"
         path.write_bytes(data)
         return SendResult(channel=self.name, template=template_code,
                           rows=[RowResult(r.patient_code, "exported") for r in rows],

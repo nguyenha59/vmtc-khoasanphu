@@ -10,8 +10,8 @@ import classes from "./PublicForm.module.css";
 
 type Clinic = { name: string; hotline: string; emergency_number: string };
 type Q = { key: string; type: "yesno" | "number"; text: string; min: number | null; max: number | null; step: number; group?: string | null };
-type FormDef = { code: string; form: string; name: string; period?: string | null; yesno?: string[]; questions: Q[]; epds: { options: string[]; items: { key: string; text: string }[] } | null; clinic: Clinic };
-type Result = { level: string; code: string; reminder: string | null; clinic: Clinic };
+type FormDef = { form: string; name: string; period?: string | null; yesno?: string[]; questions: Q[]; epds: { options: string[]; items: { key: string; text: string }[] } | null; clinic: Clinic };
+type Result = { level: string; reminder: string | null; clinic: Clinic };
 
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, init);
@@ -110,7 +110,6 @@ function PublicFormView({ token }: { token: string }) {
           <Stack gap="md">
             <Box>
               <Title order={2} fz={24}>{def.name}</Title>
-              <Text size="sm" c="dimmed">Mã của chị: <b>{def.code}</b></Text>
             </Box>
             <Emergency clinic={def.clinic} />
             <Paper p="md" className={classes.progress}>

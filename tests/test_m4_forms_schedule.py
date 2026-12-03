@@ -153,7 +153,9 @@ def test_alert_payload_has_no_pii():
     from datetime import datetime
 
     p = AlertPayload(1, "R0412", "32+1", "red", ("VISUAL",), datetime(2026, 11, 9, 8, 0))
-    assert set(p.to_dict()) == {"alert_id", "patient_code", "ga_text", "level", "reasons", "created_at"}
+    # reminder: chữ nhắc cố định ("NHẮC LẠI: ca đỏ chưa ai xử lý sau 30 phút") – không định danh
+    assert set(p.to_dict()) == {"alert_id", "patient_code", "ga_text", "level", "reasons", "created_at", "reminder"}
+    assert p.reminder == ""
 
 
 # ---------------- CSDL: đồng thuận, token

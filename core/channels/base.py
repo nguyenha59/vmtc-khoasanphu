@@ -55,6 +55,7 @@ class AlertPayload:
     level: str
     reasons: tuple[str, ...]
     created_at: datetime
+    reminder: str = ""  # "" = gửi lần đầu; có chữ = nhắc lại / báo bác sĩ trực (ca đỏ chưa ai xử lý)
 
     def to_dict(self) -> dict[str, object]:
         d = asdict(self)

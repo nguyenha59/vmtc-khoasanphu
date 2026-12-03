@@ -18,20 +18,22 @@ from api.deps import CurrentUser, require
 from api.util import file_response, jsonable, safe_name
 from core import audit
 from core.ai.llm_client import can_send_external, make_client_safe
+from core.ai.masking import default_ner
 from core.config import (
     DATA_DIR,
     TZ,
     llm_provider,
     load_his_columns,
     load_rules,
+    load_visit_services,
     ollama_model,
     parse_hhmm,
     work_dir,
 )
 from core.db import now, session_scope
 from core.ingest.his_reader import read_raw
-from core.models import Appointment, ImportBatch
-from core.pipeline import process_his
+from core.models import Appointment, ArrivalPlan, ImportBatch
+from core.pipeline import ARRIVAL_CALCULATION_VERSION, process_his
 from core.repo import PlanView, confirm_plan, plans_for_date, save_his_result
 from core.rules.arrival import waiting_label
 from core.rules.export_worldsms import (
@@ -42,6 +44,7 @@ from core.rules.export_worldsms import (
     write_exports,
 )
 from core.rules.review import reason_label
+from core.safe_files import df_to_xlsx_bytes
 from core.security import mask_phone
 
 router = APIRouter(prefix="/api/appointments", tags=["appointments"])
@@ -51,6 +54,7 @@ AI_STATUS_LABELS = {
     "rules_read": "Không gọi AI – quy tắc đã đọc hiểu hết ghi chú (chỉ gồm từ quen, giờ, tuần thai).",
     "sensitive": "Không gửi AI – ghi chú có nội dung nhạy cảm, không gửi ra API bên ngoài.",
     "mask_failed": "Không gửi AI – che dữ liệu cá nhân chưa sạch.",
+    "ner_unavailable": "Không gửi AI – bộ nhận diện tên gặp lỗi, chưa xác minh được dữ liệu đã che.",
     "failed": "Đã gọi AI nhưng không nhận được kết quả hợp lệ (lỗi kết nối, hết ngân sách hoặc AI trả sai).",
     "ok": "",
 }
@@ -79,7 +83,7 @@ def _row(p: PlanView, waiting: str) -> dict:
         "reasons": [{"code": r, "label": reason_label(r, load_rules())} for r in p.reasons],
         "merged": len(p.merged_from) > 1,
         # File OH: loại khám + dịch vụ suy ra từ ghi chú, kèm căn cứ (config/visit_services.yaml)
-        "visit_types": p.details.get("visit_types") or [],
+        "visit_types": list(dict.fromkeys(p.details.get("visit_types") or [])),
         "planned_services": p.details.get("planned_services") or [],
         "basis": p.details.get("basis") or [],
         "fasting": bool(p.details.get("fasting")),
@@ -103,10 +107,26 @@ def arrival_for(p: PlanView, mode: str = "full") -> Any:
     return arr
 
 
+def _stale_calculation(plans: list[PlanView]) -> str | None:
+    """A file download must not present persisted OH calculations from older code/catalogues as current."""
+    oh_details = [p.details for p in plans if p.details.get("knowledge_version")]
+    if not oh_details:
+        return None
+    version = str(load_visit_services(copy_data=False).get("version", ""))
+    if any(str(det["knowledge_version"]) != version
+           or det.get("calculation_version") != ARRIVAL_CALCULATION_VERSION for det in oh_details):
+        return ("Các giờ đến đang hiển thị là kết quả cũ. Chọn lại file HIS và bấm ‘Kiểm tra & xử lý’ "
+                "để tính lại theo quy tắc mới trước khi xuất.")
+    return None
+
+
 def _stale_export(s: Any, d: date, path: Path, plans: list[PlanView] | None = None) -> str | None:
     """File WorldSMS của ngày d còn đúng với lịch HIỆN TẠI không. Lịch đang có ca cần xác nhận, hoặc file tạo trước
     lần nhập HIS mới nhất của ngày đó → file cũ (giờ hẹn / giờ đến có thể đã đổi), không đưa ra để gửi."""
-    rows = _export_rows(plans if plans is not None else plans_for_date(s, d))
+    plans = plans if plans is not None else plans_for_date(s, d)
+    if why := _stale_calculation(plans):
+        return why
+    rows = _export_rows(plans)
     if any(r.status == "needs_review" or (r.arrival_time is None and not r.waiting) for r in rows):
         return "Lịch ngày này đang có ca cần xác nhận – file đã xuất trước đó không còn đúng. Xác nhận rồi xuất lại."
     latest = s.scalar(select(func.max(ImportBatch.created_at)).join(Appointment, Appointment.batch_id == ImportBatch.id)
@@ -114,6 +134,11 @@ def _stale_export(s: Any, d: date, path: Path, plans: list[PlanView] | None = No
     made = datetime.fromtimestamp(path.stat().st_mtime, TZ).replace(tzinfo=None)
     if latest is not None and made < latest:
         return "File được tạo trước lần nhập HIS mới nhất của ngày này – xuất lại file mới."
+    latest_confirm = s.scalar(select(func.max(ArrivalPlan.confirmed_at))
+                              .join(Appointment, Appointment.id == ArrivalPlan.appointment_id)
+                              .where(Appointment.appt_date == d))
+    if latest_confirm is not None and made < latest_confirm:
+        return "Giờ đến đã được xác nhận/sửa sau khi xuất file – xuất lại file mới."
     return None
 
 
@@ -151,6 +176,7 @@ def list_plans(d: date | None = None, user: CurrentUser = Depends(require("uploa
                    "merged": sum(len(p.merged_from) > 1 for p in plans)},
         "invalid_phones": [r.pid for r in bad],
         "exports": exports,
+        "stale_calculation": _stale_calculation(plans),
         "samples": [p.name for p in sorted((DATA_DIR / "synthetic").glob("his_*.xlsx"))],
         "llm": {"provider": provider, "model": model},
     }
@@ -249,7 +275,7 @@ async def upload(d: date = Form(...), use_ai: bool = Form(True), sample: str | N
             raw = read_raw(stored)
         except Exception as e:  # noqa: BLE001 – file hỏng / sai định dạng: báo người dùng, không lỗi 500
             raise HTTPException(422, "Không đọc được file. Kiểm tra lại file xuất từ HIS (.xlsx).") from e
-        return process_his(raw, load_his_columns(), rules, d, client=client)
+        return process_his(raw, load_his_columns(), rules, d, client=client, ner=default_ner())
 
     res = await run_in_threadpool(work)
     report = jsonable(res.report.as_dicts())
@@ -309,6 +335,8 @@ def export(d: date, user: CurrentUser = Depends(require("export_worldsms"))) -> 
     rules = load_rules()
     with session_scope() as s:
         plans = plans_for_date(s, d)
+    if why := _stale_calculation(plans):
+        raise HTTPException(409, why)
     try:
         hc = load_his_columns()
         kw = dict(columns=hc.worldsms_columns, phone_format=hc.worldsms_phone_format,
@@ -340,18 +368,22 @@ def download_export(name: str, user: CurrentUser = Depends(require("export_world
     return file_response(path.read_bytes(), path.name)
 
 
+ARRIVAL_COLUMNS = ["HN", "Họ tên", "SĐT", "Giờ hẹn (gặp bác sĩ)", "Ghi chú (đã che)", "Loại khám", "Dịch vụ dự kiến",
+                   "Có thể cần (nếu chưa làm)", "Đến trước (phút)", "Giờ đến", "Trạng thái", "Lý do cần xác nhận",
+                   "Nhịn ăn", "Cách tính", "Căn cứ (nguồn)", "Phiên bản danh mục"]
+
+
 @router.get("/arrivals-xlsx")
 def arrivals_xlsx(d: date, mode: str = "full", user: CurrentUser = Depends(require("export_worldsms"))):
     """Bảng giờ đến của một ngày (file OH + loại khám, dịch vụ, giờ đến, căn cứ) cho lễ tân / điều dưỡng.
     mode=full: giờ hẹn − (tiếp đón + dịch vụ). mode=services_only: ca có dịch vụ tính giờ chỉ trừ thời gian dịch vụ."""
-    import io
-
     import pandas as pd
-
 
     rules = load_rules()
     with session_scope() as s:
         plans = plans_for_date(s, d)
+    if why := _stale_calculation(plans):
+        raise HTTPException(409, why)
     rows = []
     for p in plans:
         det = p.details or {}
@@ -363,7 +395,7 @@ def arrivals_xlsx(d: date, mode: str = "full", user: CurrentUser = Depends(requi
             "HN": p.pid, "Họ tên": p.full_name, "SĐT": mask_phone(p.phone),
             "Giờ hẹn (gặp bác sĩ)": p.start_time.strftime("%H:%M"),
             "Ghi chú (đã che)": p.masked_note or "",
-            "Loại khám": " · ".join(det.get("visit_types") or []),
+            "Loại khám": " · ".join(dict.fromkeys(det.get("visit_types") or [])),
             "Dịch vụ dự kiến": ", ".join(p.services),
             "Có thể cần (nếu chưa làm)": ", ".join(det.get("maybe_services") or []),
             "Đến trước (phút)": mins,
@@ -376,14 +408,9 @@ def arrivals_xlsx(d: date, mode: str = "full", user: CurrentUser = Depends(requi
             "Căn cứ (nguồn)": "\n".join(det.get("basis") or []),
             "Phiên bản danh mục": det.get("knowledge_version") or "",
         })
-    buf = io.BytesIO()
-    with pd.ExcelWriter(buf, engine="openpyxl") as w:
-        pd.DataFrame(rows).to_excel(w, index=False, sheet_name="Giờ đến")
-        ws = w.book["Giờ đến"]
-        ws.freeze_panes = "A2"
-        for col, width in zip("ABCDEFGHIJKLMNOP", (12, 22, 14, 12, 40, 26, 40, 30, 10, 10, 14, 45, 8, 60, 60, 10),
-                              strict=True):
-            ws.column_dimensions[col].width = width
+    # Tên / ghi chú từ file HIS (có ghi chú khách tự gõ khi đặt lịch online) → ghi dạng chuỗi thuần, không công thức.
+    data = df_to_xlsx_bytes(pd.DataFrame(rows, columns=ARRIVAL_COLUMNS), sheet_name="Giờ đến", freeze_header=True,
+                            widths=[12, 22, 14, 12, 40, 26, 40, 30, 10, 10, 14, 45, 8, 60, 60, 10])
     audit.log("download_arrivals_xlsx", "date", d.isoformat(), {"rows": len(rows), "mode": mode}, user_id=user.user_id)
     suffix = "_chi_dich_vu" if mode == "services_only" else "_tiep_don_dich_vu"
-    return file_response(buf.getvalue(), f"gio_den_{d.isoformat()}{suffix}.xlsx")
+    return file_response(data, f"gio_den_{d.isoformat()}{suffix}.xlsx")

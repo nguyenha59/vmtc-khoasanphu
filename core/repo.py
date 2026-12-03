@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from typing import Any
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -23,8 +23,8 @@ from core.models import (
     User,
     VisitResult,
 )
-from core.pipeline import PlannedAppt, ProcessResult
-from core.security import AppUser, decrypt, encrypt, normalize_phone
+from core.pipeline import ARRIVAL_CALCULATION_VERSION, PlannedAppt, ProcessResult
+from core.security import AppUser, decrypt, encrypt, is_valid_phone, normalize_phone
 
 
 def ensure_user(s: Session, u: AppUser) -> int:
@@ -65,8 +65,9 @@ def upsert_patient(s: Session, pid: str, full_name: str, phone: str, nationality
 
             audit.log("patient_name_updated_from_his", "patient", p.code, {}, session=s)  # không ghi tên vào nhật ký
         # Chỉ thay khi SĐT mới hợp lệ, hoặc hồ sơ chưa có SĐT hợp lệ ("không có", "xem ghi chú" không đè số đúng).
-        if phone and (normalize_phone(phone) or not normalize_phone(decrypt(p.phone_enc) or "")):
-            p.phone_enc = encrypt(phone) or p.phone_enc
+        new_norm = normalize_phone(phone)
+        if new_norm and (is_valid_phone(new_norm) or not is_valid_phone(normalize_phone(decrypt(p.phone_enc) or ""))):
+            p.phone_enc = encrypt(new_norm) or p.phone_enc
         p.nationality = nationality or p.nationality
     return p
 
@@ -128,6 +129,9 @@ def ga_on(p: Patient, d: date) -> tuple[int, int] | None:
     total = 280 - (p.edd - d).days
     if total < 0:
         return None
+    # > 44 tuần = không thể xảy ra trong thai kỳ hiện tại (EDD thuộc thai kỳ cũ hoặc sai).
+    if total > 44 * 7:
+        return None
     return total // 7, total % 7
 
 
@@ -178,6 +182,11 @@ def _update_patient_from_note(p: Patient, plan: PlannedAppt) -> dict[str, Any]:
             if p.delivery_date is not None and not delivered_this_pregnancy(p.delivery_date, p.edd):
                 info["previous_delivery_date"] = p.delivery_date.isoformat()
                 p.delivery_date = None
+                # Thai kỳ mới → xóa module theo dõi và thuốc của thai kỳ cũ; không giữ lại
+                # on_insulin từ lần mang thai trước (cần xác nhận lại theo chỉ định mới).
+                info["previous_risk_groups"] = list(p.risk_groups or [])
+                info["previous_on_insulin"] = bool(p.on_insulin)
+                p.risk_groups, p.on_insulin = [], False
     if ex and ex.ai and ex.ai.confidence >= min_confidence and ex.ai.risk_flags:
         flags = sorted(set(p.proposed_risk_flags or []) | set(ex.ai.risk_flags))
         p.proposed_risk_flags = flags
@@ -246,7 +255,21 @@ def save_his_result(
     if not res.planned:  # không có lịch hợp lệ (đã chặn ở pipeline E08) – không bao giờ xóa lịch đang có
         return batch.id
     days = {plan.merged.appt_date for plan in res.planned}
-    old_ids = list(s.scalars(select(Appointment.id).where(Appointment.appt_date.in_(days))))
+    planned_pids = {plan.merged.pid for plan in res.planned}
+    # source_pids: TẤT CẢ pid có trong file (kể cả hàng lỗi) – dùng để phân biệt "hàng lỗi / không hợp lệ"
+    # với "bệnh nhân không còn trong file (đã hủy lịch trên HIS)".
+    # - pid trong source_pids nhưng KHÔNG trong planned_pids → giữ lịch cũ (hàng lỗi).
+    # - pid KHÔNG trong source_pids → xóa lịch (bệnh nhân bị hủy lịch trên HIS).
+    source_pids = {r.pid for r in res.rows if r.pid}
+    old_ids = list(s.scalars(
+        select(Appointment.id)
+        .join(Patient, Patient.id == Appointment.patient_id)
+        .where(
+            Appointment.appt_date.in_(days),
+            or_(Patient.pid.in_(planned_pids),
+                Patient.pid.notin_(source_pids) if source_pids else False),
+        )
+    ))
     moving, old_confirmed, keep_ids = _carry_over(s, old_ids, res)
     old_ids = [i for i in old_ids if i not in keep_ids]
     if old_ids:
@@ -304,6 +327,7 @@ def save_his_result(
             confidence=ex.confidence if ex else None,
             status=plan.decision.status, reasons=plan.decision.reasons, rules_version=res.rules_version,
             details={
+                "calculation_version": ARRIVAL_CALCULATION_VERSION,
                 "rule_applied": plan.arrival.rule_applied,
                 "ai_status": plan.ai_status,
                 "rule_time": _t(plan.arrival.rule_time),
@@ -315,7 +339,7 @@ def save_his_result(
                 "merged_from": m.merged_from,
                 "max_minutes_early": plan.arrival.max_minutes_early,
                 "arrival_alt": _t(plan.arrival.alt_time),
-                "visit_types": [sp.visit_name for sp in plan.service_plans],
+                "visit_types": plan.visit_names,
                 "planned_services": [
                     {"code": x.code, "name": x.name, "why": x.why, "source": x.source, "conditional": x.conditional}
                     for sp in plan.service_plans for x in sp.services

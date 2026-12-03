@@ -186,7 +186,9 @@ NUM_WORDS = {20: "hai mươi", 21: "hai mốt", 22: "hai hai", 24: "hai tư", 25
              26: "hai sáu", 28: "hai tám", 30: "ba mươi", 32: "ba hai", 34: "ba tư"}
 
 
-def fmt_hhmm(t: time) -> str:
+def fmt_hhmm(t: time | None) -> str:
+    if t is None:
+        return ""
     return f"{t.hour:02d}:{t.minute:02d}"
 
 
@@ -514,8 +516,14 @@ def is_waiting(t: time) -> bool:
     return bool(WAITING) and time.fromisoformat(WAITING["from"]) <= t < time.fromisoformat(WAITING["to"])
 
 
-# Đáp án độc lập với code app: xét nghiệm 30', siêu âm 20', khám / khác 15' (khoa xác nhận 12/11/2026).
-_LAB_NOTE_RX = re.compile(r"(?<!\w)(xn|xet nghiem|lay mau|nhin an|npdn|nghiem phap|duong huyet)(?!\w)")
+# Đáp án độc lập với code app – phải khớp early_by_service trong rules.yaml (cập nhật 02/12/2026):
+# Nhóm C (OGTT): 165', Nhóm B (tiền phẫu): 120', Nhóm D (kết quả trả sau): 15',
+# Nhóm A (thường quy: máu/nước tiểu/soi tươi): 90', Siêu âm: 20', Khám/khác: 15'.
+_GROUP_C_RX = re.compile(r"(?<!\w)(npdn|nghiem phap|ogtt|dung nap|75g)(?!\w)")
+_GROUP_B_RX = re.compile(r"(?<!\w)(tien phau|ho so mo|dien tim|x quang|sinh hoa|dong mau)(?!\w)")
+_GROUP_D_SVC = {"pap", "hpv", "triple", "nipt", "gbs", "lien cau", "hormone", "noi tiet",
+                "amh", "fsh", "lh", "hcg", "beta", "prolactin", "estrogen"}
+_GROUP_A_RX = re.compile(r"(?<!\w)(xn|xet nghiem|lay mau|nhin an|duong huyet|cong thuc mau)(?!\w)")
 
 
 def _plain(text: str) -> str:
@@ -524,8 +532,19 @@ def _plain(text: str) -> str:
 
 
 def row_minutes_early(service: str, note: str) -> int:
-    if "Xét nghiệm" in service or "Nghiệm pháp" in service or _LAB_NOTE_RX.search(_plain(note or "")):
-        return 30
+    s_plain = _plain(service)
+    n_plain = _plain(note or "")
+    if _GROUP_C_RX.search(s_plain) or _GROUP_C_RX.search(n_plain):
+        return 165
+    if _GROUP_B_RX.search(s_plain):
+        return 120
+    if any(k in s_plain for k in _GROUP_D_SVC):
+        # Ghi chú có XN thường quy (nhịn ăn / lấy máu) → ưu tiên Group A như pipeline
+        if _GROUP_A_RX.search(n_plain):
+            return 90
+        return 15
+    if _GROUP_A_RX.search(s_plain) or _GROUP_A_RX.search(n_plain):
+        return 90
     return 20 if is_us(service) else 15
 
 
@@ -553,10 +572,23 @@ def expected_for(v: Visit) -> dict:
     doctor = explicit or (add_min(start, -t.early) if t and t.early is not None else None)
     reasons_rule: list[str] = []
     if doctor is not None and not _valid_arrival(doctor, start):
-        arrival_rule = rule_time
+        # Chỉ giữ rule_time nếu hợp lệ (≥ 06:30) – phù hợp với pipeline trả về None khi cả hai bị loại
+        arrival_rule = rule_time if (rule_time is not None and _valid_arrival(rule_time, start)) else None
         reasons_rule.append("NO_RULE")
     else:
-        arrival_rule = min(doctor, rule_time) if doctor else rule_time  # bác sĩ dặn vs quy tắc: lấy sớm hơn
+        # Pipeline loại rule_time không hợp lệ trước khi so với giờ bác sĩ
+        eff_rule = rule_time if (rule_time is not None and _valid_arrival(rule_time, start)) else None
+        if doctor and eff_rule:
+            arrival_rule = min(doctor, eff_rule)
+        else:
+            arrival_rule = doctor if doctor else eff_rule
+    # Nếu arrival vẫn không hợp lệ (< 06:30) → '' như pipeline
+    if arrival_rule is not None and not _valid_arrival(arrival_rule, start):
+        arrival_rule = None
+    # Pipeline thêm NO_RULE khi không có arrival hợp lệ nào (rule và doctor đều bị loại / vắng)
+    if arrival_rule is None and not is_waiting(start):
+        if "NO_RULE" not in reasons_rule:
+            reasons_rule.append("NO_RULE")
     if m["conflict"]:
         reasons_rule.append("CONFLICT")
     if t and t.call:
@@ -1058,6 +1090,8 @@ def main() -> None:
                     if not (len(p.phone) == 10 and p.phone.isdigit()):
                         continue  # số lỗi không xuất
                     arrival = e["arrival_rule"] if e["status_rule"] == "auto" else e["arrival_true"]
+                    if not arrival:
+                        continue  # NO_RULE chưa có giờ xác nhận → không đưa vào WorldSMS
                     ws.append({"Số điện thoại": p.phone, "P": p.full_name, "P1": p.pid, "P2": e["start_time"],
                                "P3": f"{d.day:02d}", "P4": f"{d.month:02d}", "P5": f"{d.year}", "P6": arrival})
                 write_xlsx(pd.DataFrame(ws, columns=["Số điện thoại", "P", "P1", "P2", "P3", "P4", "P5", "P6"]),

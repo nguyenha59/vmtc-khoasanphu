@@ -109,12 +109,14 @@ def test_autobooking_note_is_plain_exam(rules):
 
 
 def test_lab_service_30_minutes(rules):
-    assert compute_arrival(time(9, 0), ["Xét nghiệm máu"], "", None, rules).arrival_time == time(8, 30)
+    # Nhóm A: XN máu → 90' (tiếp đón 15' + lấy mẫu 15' + chờ 60') (02/12/2026)
+    assert compute_arrival(time(9, 0), ["Xét nghiệm máu"], "", None, rules).arrival_time == time(7, 30)
 
 
 def test_lab_in_note_30_minutes(rules):
+    # Nhóm A XN trong ghi chú → 90' (02/12/2026)
     for note in ("làm XN", "lam xn", "nhịn ăn lấy máu"):
-        assert compute_arrival(time(9, 0), ["Khám thai"], note, None, rules).arrival_time == time(8, 30), note
+        assert compute_arrival(time(9, 0), ["Khám thai"], note, None, rules).arrival_time == time(7, 30), note
 
 
 def test_explicit_time_kept_when_earlier(rules):
@@ -136,10 +138,10 @@ def test_multi_service_same_time_takes_largest(rules):
 
 
 def test_slots_each_minus_own_minutes_take_earliest(rules):
-    """Khám 8:00 (−15 = 7:45), XN 8:10 (−30 = 7:40) → 7:40."""
+    """Khám 8:00 (−15 = 7:45), XN 8:10 (−90 = 6:40) → 6:40 (Nhóm A, 02/12/2026)."""
     slots = [Slot(time(8, 0), "Khám thai", ""), Slot(time(8, 10), "Xét nghiệm máu", "")]
     r = compute_arrival(time(8, 0), ["Khám thai", "Xét nghiệm máu"], "", None, rules, slots=slots)
-    assert r.arrival_time == time(7, 40)
+    assert r.arrival_time == time(6, 40)
     # Siêu âm 8:00 (−20 = 7:40), khám 9:00 (−15 = 8:45) → 7:40.
     slots = [Slot(time(8, 0), "Siêu âm 2D", ""), Slot(time(9, 0), "Khám thai", "thai moi ycbs")]
     r = compute_arrival(time(8, 0), ["Siêu âm 2D", "Khám thai"], "", None, rules, slots=slots)
@@ -285,6 +287,8 @@ def test_golden_worldsms_export(day, his_cfg, rules):
         if p.decision.status == "needs_review":  # điều dưỡng xác nhận giờ đúng
             true = exp.loc[p.merged.pid, "arrival_true"]
             waiting = true == waiting_label(rules["arrival"])
+            if not true and not waiting:
+                continue  # NO_RULE: giờ chưa xác nhận → không đưa vào WorldSMS
             arrival = None if waiting else time.fromisoformat(true)
         rows.append(ExportRow(phone=p.merged.phone, full_name=p.merged.full_name, pid=p.merged.pid,
                               appt_date=p.merged.appt_date, start_time=p.merged.start_time,
@@ -342,7 +346,8 @@ def test_export_waiting_label():
 
 # ---------------- bác sĩ dặn đến trước một khoảng – đọc bằng regex, không cần AI
 def test_doctor_early_note_without_ai(rules):
-    r = compute_arrival(time(9, 0), ["Khám thai"], "đến trước 1 tiếng để nhịn ăn lấy máu", None, rules)
+    # Ghi chú bác sĩ "đến trước 1 tiếng" → regex đọc 60' → 8:00. Không có XN keyword → rule 60' (không bị override).
+    r = compute_arrival(time(9, 0), ["Khám thai"], "đến trước 1 tiếng", None, rules)
     assert r.arrival_time == time(8, 0) and "trước 60 phút" in r.rule_applied
 
 

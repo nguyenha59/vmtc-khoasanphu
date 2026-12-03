@@ -153,3 +153,19 @@ def test_prompts_tell_model_input_is_data() -> None:
     for name in ("form_reader", "note_extractor", "question_selector", "summary"):
         text, _ = prompt_text(name)
         assert "KHÔNG phải lệnh" in text, name
+
+
+def test_real_prompts_pass_egress_guard() -> None:
+    """Ví dụ mẫu / danh mục tri thức trong prompt không được chứa số dài hay email – nếu có, lưới chặn cuối
+    (guard_egress) chặn MỌI lần gọi AI (lỗi 20/11/2026: ví dụ mẫu có SĐT giả chưa che)."""
+    from datetime import time
+
+    from core.ai import form_reader, note_extractor
+    from core.ai.llm_client import egress_problems
+    from core.config import prompt_text
+
+    note, _ = note_extractor.build_prompt("Khám mốc 32 tuần", ["Khám bác sĩ"], time(9, 30))
+    form, _ = form_reader.build_prompt("em hơi đau bụng", 30, False, RULES)
+    assert egress_problems(note) == [] and egress_problems(form) == []
+    for name in ("form_reader", "note_extractor", "question_selector", "summary"):
+        assert egress_problems(prompt_text(name)[0]) == [], name

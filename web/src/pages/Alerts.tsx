@@ -360,7 +360,7 @@ function AlertDetailView({ id, finalLevels, onChanged }: {
   const fail = (e: unknown) => notifications.show({ color: "danger", title: "Lỗi", message: (e as Error).message });
   const reveal = useMutation({
     mutationFn: () => api<{ phone: string; version: number }>(`/api/alerts/${id}/reveal-phone`, { method: "POST" }),
-    onSuccess: (r) => { setPhone(r.phone); setBase(r.version); refresh(); }, onError: fail,
+    onSuccess: (r) => { setPhone(r.phone); refresh(); }, onError: fail,
   });
   const escalate = useMutation({
     mutationFn: () => api<{ version: number }>(`/api/alerts/${id}/escalate`, { method: "POST" }),
@@ -368,21 +368,22 @@ function AlertDetailView({ id, finalLevels, onChanged }: {
     onError: fail,
   });
   const alsoIds = joint ? (d?.siblings ?? []).map((x) => x.id) : [];
-  const done = (r: { status: string }) => {
+  const done = (r: { status: string; version: number; note: string }) => {
     notifications.show({
       color: "ok", title: "Đã lưu xử trí",
       message: r.status === "awaiting_doctor" ? "Đã chuyển bác sĩ quyết định (ca giữ đỏ)." : r.status === "closed" ? "Cảnh báo đã đóng." : "Đã cập nhật.",
     });
-    setInitFor(null); // đã lưu → lấy lại bản nháp từ máy chủ
+    setBase(r.version);
+    setNote(r.note);
     refresh();
   };
   const save = useMutation({
-    mutationFn: (close: boolean) => api<{ status: string }>(`/api/alerts/${id}/handle`, { method: "POST",
+    mutationFn: (close: boolean) => api<{ status: string; version: number; note: string }>(`/api/alerts/${id}/handle`, { method: "POST",
       json: { note, final_level: finalLevel, close, also_ids: alsoIds, version: base } }),
     onSuccess: done, onError: fail,
   });
   const decide = useMutation({
-    mutationFn: (decision: string) => api<{ status: string }>(`/api/alerts/${id}/handle`, { method: "POST",
+    mutationFn: (decision: string) => api<{ status: string; version: number; note: string }>(`/api/alerts/${id}/handle`, { method: "POST",
       json: { note, final_level: "keep_red", close: true, decision, also_ids: alsoIds, version: base } }),
     onSuccess: done, onError: fail,
   });

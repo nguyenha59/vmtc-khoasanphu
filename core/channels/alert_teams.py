@@ -42,7 +42,8 @@ class TeamsAlertChannel:
         r.raise_for_status()
 
     def send(self, alert: AlertPayload) -> None:
-        self._post(build_card([alert], "🚨 Cảnh báo ĐỎ – cần gọi thai phụ trong ngày"))
+        title = "🚨 Cảnh báo ĐỎ – cần gọi thai phụ trong ngày"
+        self._post(build_card([alert], f"🔁 {alert.reminder} – {title}" if alert.reminder else title))
 
     def send_digest(self, alerts: list[AlertPayload]) -> None:
         if alerts:

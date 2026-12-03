@@ -15,6 +15,8 @@ from typing import Any
 
 import pandas as pd
 
+from core.safe_files import neutralize_formulas
+
 TIERS = ("A", "N", "B", "C", "X")  # N = quyết định nội bộ (khoa / chủ dự án), không có link công khai
 DECISION_STATUS = {"Tạm": "provisional", "Đã chốt": "final"}
 ABBR_STATUS = {"Thông dụng": "common", "Đã xác nhận": "confirmed", "Đang đoán": "guess"}
@@ -23,7 +25,7 @@ YES = {"có", "co", "x", "yes", "true", "1"}
 LIST_FLOW_KEYS = {"urgent_keywords", "urgent_visit_types", "anc_visit_types", "ai_needs_keyword_types",
                   "generic_visit_types", "fasting_note_keywords", "prep_only_keywords",
                   "pregnancy_symptom_keywords", "specific_ultrasound_services", "specific_lab_services",
-                  "prep_only_exempt_types", "ai_required_keywords", "review_services"}
+                  "prep_only_exempt_types", "ai_required_keywords", "review_services", "explicit_only_services"}
 
 QUOTE_COLUMNS = ["Mã nguồn", "Dịch vụ áp dụng", "Câu trích nguyên văn", "Ghi chú", "Trạng thái", "Ngày truy cập",
                  "Bản chụp", "SHA-256"]
@@ -316,6 +318,7 @@ def to_workbook(cat: dict[str, Any], path: Path) -> None:
         for name in SHEETS:
             frames[name].to_excel(w, index=False, sheet_name=name)
         for ws in w.book.worksheets:  # độ rộng cột dễ đọc, cố định dòng tiêu đề
+            neutralize_formulas(ws)  # câu trích từ trang web / ghi chú: không để thành công thức Excel
             ws.freeze_panes = "A2"
             for col in ws.columns:
                 width = max(len(str(c.value or "")) for c in col)
@@ -546,5 +549,6 @@ def edit_sheet(path: Path, sheet: str, columns: list[str], fn: Any) -> int:
         for k, v in upd.items():
             ws.cell(row=row[0].row, column=header.index(k) + 1, value=v)
         changed += bool(upd)
+    neutralize_formulas(ws)
     wb.save(path)
     return changed

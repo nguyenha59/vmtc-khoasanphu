@@ -177,20 +177,20 @@ def test_waiting_slot_with_doctor_time_uses_that_time(rules) -> None:  # noqa: A
 
 
 def test_arrival_not_before_clinic_opening(rules) -> None:  # noqa: ANN001
-    """Vinmec Times City mở 08:00 → giờ đến tính ra 06:50 (test đường huyết) đẩy về 07:45 + Cần xác nhận."""
-    p = _plan_with_ai(rules, "25w NPDN", [{"arrival_minutes": 130, "minutes_basis": ["VMC_OGTT"], "ga_weeks": 25,
+    """clinic_earliest_arrival = 07:00 (02/12/2026). OGTT 09:00 → tính ra 06:35 → đẩy về 07:00 + Cần xác nhận."""
+    p = _plan_with_ai(rules, "25w NPDN", [{"arrival_minutes": 165, "minutes_basis": ["NGUOI_DUNG_0212"], "ga_weeks": 25,
                                            "services": ["OGTT"]}], start=time(9, 0))
-    assert p.arrival.arrival_time == time(7, 45) and "OPEN_TIME" in p.decision.reasons
-    q = _plan_with_ai(rules, "khám thai đến 7h", [{"arrival_minutes": 15, "minutes_basis": ["VMC_DEN_TRUOC"],
-                                                   "ga_weeks": None}], start=time(9, 0))
-    assert q.arrival.arrival_time == time(7, 0) and "OPEN_TIME" in q.decision.reasons  # giữ giờ bác sĩ, vẫn kiểm
+    assert p.arrival.arrival_time == time(7, 0) and "OPEN_TIME" in p.decision.reasons
+    q = _plan_with_ai(rules, "khám thai đến 6h30", [{"arrival_minutes": 15, "minutes_basis": ["VMC_DEN_TRUOC"],
+                                                     "ga_weeks": None}], start=time(9, 0))
+    assert q.arrival.arrival_time == time(6, 30) and "OPEN_TIME" in q.decision.reasons  # giữ giờ bác sĩ, vẫn kiểm
 
 
 def test_any_shortfall_before_opening_needs_review(rules) -> None:  # noqa: ANN001
-    """Lịch 08:00 cần đến trước 25' → 07:35 < 07:45: đổi thành 07:45 VÀ cần xác nhận (người dùng 17/11/2026)."""
-    p = _plan_with_ai(rules, "30w2d, 4d + khám", [{"arrival_minutes": 25, "minutes_basis": ["VMC_SA_TAM_SOAT"],
-                                                  "ga_weeks": 30}], start=time(8, 0))
-    assert p.arrival.arrival_time == time(7, 45) and "OPEN_TIME" in p.decision.reasons
+    """clinic_earliest_arrival = 07:00; lịch 08:00 XN + SA → floor=90' → 06:30 < 07:00 → đẩy + Cần xác nhận."""
+    p = _plan_with_ai(rules, "30w XN + SA", [{"arrival_minutes": 90, "minutes_basis": ["NGUOI_DUNG_0212"],
+                                              "ga_weeks": 30}], start=time(8, 0))
+    assert p.arrival.arrival_time == time(7, 0) and "OPEN_TIME" in p.decision.reasons
 
 
 def test_other_department_services_dropped_and_merge_kept(his_cfg, rules) -> None:  # noqa: ANN001
@@ -215,7 +215,7 @@ def test_other_department_services_dropped_and_merge_kept(his_cfg, rules) -> Non
 def test_service_minutes_from_note(processed) -> None:  # noqa: ANN001
     assert processed["SYN0002"].arrival.arrival_time == time(7, 55)   # chậm kinh: tiếp đón 15' + SA đầu dò 20'
     assert processed["SYN0003"].arrival.arrival_time == time(8, 45)   # sau sinh: tiếp đón 15'
-    assert processed["SYN0004"].arrival.arrival_time == time(14, 15)  # khí hư: soi tươi làm trong lúc khám → 15'
+    assert processed["SYN0004"].arrival.arrival_time == time(14, 15)  # khí hư: SOI_DICH chỉ tiếp đón 15' → 14:30−15'=14:15
     assert processed["SYN0006"].arrival.arrival_time == time(8, 30)   # giờ bác sĩ ghi rõ được giữ nguyên
 
 
@@ -224,7 +224,7 @@ def test_conditional_service_not_timed(processed) -> None:  # noqa: ANN001
     p = processed["SYN0005"]
     sp = p.service_plans[0]
     assert [x.code for x in sp.maybe] == ["OGTT"] and not sp.fasting
-    assert p.arrival.arrival_time == time(8, 25)  # tiếp đón 15' + SA 20'
+    assert p.arrival.arrival_time == time(7, 30)  # tiếp đón 15' + XN 75' (SA song song trong lúc chờ XN)
     assert any("Có thể cần" in d for d in p.arrival.details)
 
 
@@ -276,9 +276,12 @@ def test_very_early_computed_time_clamped_not_lost(rules) -> None:  # noqa: ANN0
 
 
 def test_relative_doctor_instruction_is_doctor_time(rules) -> None:  # noqa: ANN001
-    """'đến trước 1 tiếng' cho lịch 08:00 → 07:00 là lời bác sĩ dặn: giữ 07:00 (không đẩy về 07:45), cần xác nhận."""
+    """'đến trước 1 tiếng' cho lịch 08:00 → 07:00 đúng bằng giờ mở cửa 07:00 → giữ 07:00, không cần xác nhận.
+    'đến trước 1t30' → 06:30 < 07:00 → giữ giờ bác sĩ, Cần xác nhận."""
     p = _plan_with_ai(rules, "khám thai 20w, đến trước 1 tiếng", [{"ga_weeks": 20}], start=time(8, 0))
-    assert p.arrival.arrival_time == time(7, 0) and p.arrival.doctor_given and "OPEN_TIME" in p.decision.reasons
+    assert p.arrival.arrival_time == time(7, 0) and p.arrival.doctor_given and "OPEN_TIME" not in p.decision.reasons
+    q = _plan_with_ai(rules, "khám thai 20w, đến 6h", [{"ga_weeks": 20}], start=time(8, 0))
+    assert q.arrival.arrival_time == time(6, 0) and q.arrival.doctor_given and "OPEN_TIME" in q.decision.reasons
 
 
 def test_clamp_never_after_appointment(rules) -> None:  # noqa: ANN001
@@ -434,9 +437,9 @@ def test_visit_type_fixes_100_cases(rules) -> None:  # noqa: ANN001
     assert set(c.codes) == {"KHAM", "TIEM_UV"}
 
 
-def test_prep_only_procedure_asks_fasting(rules) -> None:  # noqa: ANN001
+def test_prep_only_procedure_keeps_fasting_and_checks_procedure(rules) -> None:  # noqa: ANN001
     p = _plan_with_ai(rules, "chuẩn bị hồ sơ LEEP", [{"ga_weeks": None}])
-    assert not p.service_plans[0].fasting and "FASTING_CHECK" in p.decision.reasons
+    assert p.service_plans[0].fasting and "FASTING_CHECK" in p.decision.reasons
 
 
 def test_shared_phone_different_patients_flagged(his_cfg, rules) -> None:  # noqa: ANN001
@@ -490,7 +493,15 @@ def test_floor_over_service_cap_reviews(rules, monkeypatch) -> None:  # noqa: AN
     assert p.service_plans[0].floor_minutes == 45 and "OVER_CAP" in p.decision.reasons
 
 
-def test_blood_urine_tests_need_confirmation(rules) -> None:  # noqa: ANN001
+def test_blood_urine_tests_only_need_confirmation_without_sourced_duration(rules, monkeypatch) -> None:  # noqa: ANN001
+    from core.config import load_visit_services
+
+    known = _plan_with_ai(rules, "28w, xn máu, nước tiểu, khám", [{"ga_weeks": 28}])
+    assert "LAB_CONFIRM" not in known.decision.reasons
+    catalog = load_visit_services()
+    for code in ("XN_MAU", "XN_NUOC_TIEU"):
+        catalog["services"][code].pop("min_minutes", None)
+    monkeypatch.setattr("core.pipeline.load_visit_services", lambda **kwargs: catalog)
     p = _plan_with_ai(rules, "28w, xn máu, nước tiểu, khám", [{"ga_weeks": 28}])
     assert "LAB_CONFIRM" in p.decision.reasons
     q = _plan_with_ai(rules, "28w, xn máu, khám, đến 8h", [{"ga_weeks": 28}], start=time(9, 0))

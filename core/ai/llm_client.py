@@ -97,8 +97,12 @@ def is_cloud_model(name: str, tag_info: dict[str, Any] | None = None) -> bool:
 
 
 def is_internal_host(host: str) -> bool:
-    """Chỉ chấp nhận localhost hoặc địa chỉ IP nội bộ (RFC 1918 / loopback). Tên miền khác bị từ chối."""
-    if host.lower() == "localhost":
+    """Chấp nhận localhost, IP nội bộ (RFC 1918 / loopback) hoặc hostname khai báo trong OLLAMA_ALLOWED_HOSTS."""
+    h = host.lower()
+    if h == "localhost":
+        return True
+    allowed = {x.strip().lower() for x in (os.environ.get("OLLAMA_ALLOWED_HOSTS") or "").split(",") if x.strip()}
+    if h in allowed:
         return True
     try:
         ip = ipaddress.ip_address(host)
@@ -298,8 +302,8 @@ class OpenAIClient(_PerThreadProvider):
             body["seed"] = seed
         if not self._no_temperature:
             body["temperature"] = temperature
-        # Rào ngân sách: ước lượng lần gọi này (≈ 3 ký tự / token, đầu ra ≤ 1000 token) – vượt thì không gọi.
-        est = ((len((system + prompt).encode("utf-8")) + 128) * self.price_in + 1000 * self.price_out) / 1e6
+        # Ước lượng ngân sách: tiếng Việt ≈ 3 byte UTF-8 / ký tự ≈ 1 token → dùng byte count.
+        est = ((len((system + prompt).encode("utf-8")) // 3 + 128) * self.price_in + 1000 * self.price_out) / 1e6
         try:
             reservation = spend_store.reserve(SPEND_FILE, _today(), est, self.budget)
         except (OSError, ValueError, TypeError, TimeoutError) as e:

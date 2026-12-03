@@ -10,8 +10,7 @@ cases:
   visit: ANC_PACKAGE
   services:
   - OGTT
-  arrival: 08:45
-  review: true
+  arrival: '07:30'  # 02/12: 15' + max(XN 75', SA 20'), không còn LAB_CONFIRM giả
 - id: 2
   appt: '14:30'
   note: khí hư vàng, ngứa
@@ -48,14 +47,15 @@ cases:
   services:
   - XN_TIEN_PHAU
   - KHAM_GAY_ME
-  arrival: 08:30
+  arrival: '07:00'
+  review: true
 - id: 7
   appt: '11:00'
   note: kham moc 32 tuan
   visit: ANC
   services:
-  - DOPPLER
-  arrival: '10:30'
+  - KHAM
+  arrival: '10:45'
 - id: 8
   appt: '10:30'
   note: SA 4D 32w
@@ -93,8 +93,7 @@ cases:
   services:
   - SA_4D
   - KHAM
-  arrival: 07:45
-  review: true
+  arrival: '07:15'
 - id: 13
   appt: 09:30
   note: Thai 38w4d, CBNV

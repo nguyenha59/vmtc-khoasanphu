@@ -9,10 +9,12 @@ import logging
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from threading import Lock
 
 from core.textutil import deaccent, nfc
 
 log = logging.getLogger(__name__)
+_NER_LOCK = Lock()
 
 # SĐT: 0xxx / +84xxx / 84xxx / (+84), cho phép dấu cách, chấm, gạch giữa các số.
 PHONE_RE = re.compile(r"(?<!\d)(?:\(?\+?84\)?|0)(?:[\s.\-]?\d){9,10}(?!\d)")
@@ -42,7 +44,9 @@ _ADDR_WORD = (
     r"tổ\s*dân\s*phố|khu\s*phố|chung\s*cư|tòa|toà|ngo|ngach|hem|duong|pho|phuong|quan|huyen|thon|xom|"
     r"P\.|Q\.|TP\.?|ở|o)"
 )
-_ADDR_KEY = rf"(?:(?i:địa\s*chỉ|dia\s*chi|\bđc|\bdc)\s*:?|\b{_ADDR_WORD}(?=\s*(?:\d|[{_UP}])))"
+# "đường 75g" (nghiệm pháp dung nạp đường) là liều lượng, không phải số nhà / tên đường.
+_DOSE = r"\s*\d+(?:[.,]\d+)?\s*(?i:g|gr|gam|gram|mg|ml|%)(?!\w)"
+_ADDR_KEY = rf"(?:(?i:địa\s*chỉ|dia\s*chi|\bđc|\bdc)\s*:?|\b{_ADDR_WORD}(?!{_DOSE})(?=\s*(?:\d|[{_UP}])))"
 _CAPS_SEG = rf"{_CAP_WORD}(?:\s+{_CAP_WORD}){{0,3}}(?=\s*(?:[,;\n]|$))"
 ADDRESS_RE = re.compile(
     rf"{_ADDR_KEY}[^,;\n]{{0,60}}(?:,\s*(?:{_ADDR_KEY}[^,;\n]{{0,40}}|{_CAPS_SEG}))*"
@@ -56,6 +60,34 @@ CMND_RE = re.compile(r"(?<!\d)\d{9}(?!\d)")
 # Lưới an toàn ở lần quét 2: mọi dãy ≥ 9 chữ số (kể cả có dấu tách) đều coi là còn sót.
 LONG_NUMBER_RE = re.compile(r"(?<!\d)\d(?:[\s.\-]?\d){8,}(?!\d)")
 EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
+# Email viết tránh "@" / "." (rà soát 20/11/2026, A1): "lan at gmail dot com", "lan a còng gmail chấm com".
+SPOKEN_EMAIL_RE = re.compile(
+    r"(?i)[\w.+-]+\s*[\(\[]?\s*(?:@|\bat|\ba\s*còng|\ba\s*cong)\s*[\)\]]?\s*[\w-]+"
+    r"(?:\s*[\(\[]?\s*(?:\.|dot|chấm|cham)\s*[\)\]]?\s*[\w-]+){0,2}"
+    r"\s*[\(\[]?\s*(?:\.|dot|chấm|cham)\s*[\)\]]?\s*(?:com|net|org|edu|vn|gov)\b"
+)
+# Số đọc bằng chữ / lẫn chữ số (A1): "không chín một hai ba bốn năm sáu bảy tám", "09 một hai 345 sáu bảy tám".
+_DIGIT_WORDS = {
+    "không": 1, "khong": 1, "một": 1, "mot": 1, "mốt": 1, "hai": 1, "ba": 1, "bốn": 1, "bon": 1, "tư": 1,
+    "năm": 1, "nam": 1, "lăm": 1, "lam": 1, "sáu": 1, "sau": 1, "bảy": 1, "bẩy": 1, "bay": 1, "tám": 1, "tam": 1,
+    "chín": 1, "chin": 1, "linh": 1, "o": 1,
+}
+_DIGIT_TOKEN = r"(?:\d+|" + "|".join(sorted((re.escape(w) for w in _DIGIT_WORDS), key=len, reverse=True)) + r")"
+SPOKEN_NUMBER_RE = re.compile(rf"(?i)(?<!\w){_DIGIT_TOKEN}(?:[\s,.\-]+{_DIGIT_TOKEN}){{4,}}(?!\w)")
+SPOKEN_MIN_DIGITS = 9  # ≥ 9 chữ số (SĐT 10 số, CMND 9 số) – "hai ba ngày" / "tuần 12" không bị che
+
+
+def _mask_spoken_numbers(text: str) -> tuple[str, int]:
+    def repl(m: re.Match[str]) -> str:
+        tokens = re.findall(_DIGIT_TOKEN, m.group(0), flags=re.I)
+        digits = sum(len(t) if t.isdigit() else 1 for t in tokens)
+        words = sum(not t.isdigit() for t in tokens)
+        # Có ≥ 3 chữ số đọc bằng chữ: dãy toàn chữ số (vd huyết áp "130 85 128 80") do mẫu số thường xử lý,
+        # không che nhầm ở đây.
+        return "[SĐT]" if digits >= SPOKEN_MIN_DIGITS and words >= 3 else m.group(0)
+
+    out = SPOKEN_NUMBER_RE.sub(repl, text)
+    return out, out.count("[SĐT]") - text.count("[SĐT]")
 PLACEHOLDER_RE = re.compile(r"\[(?:SĐT|CCCD|PID|EMAIL|TÊN|BS|BHYT|HỘ CHIẾU|MÃ|LINK|NGÀY SINH|ĐỊA CHỈ)\]")
 
 NerFn = Callable[[str], list[str]]
@@ -77,7 +109,11 @@ def _underthesea_ner(text: str) -> list[str]:
 
     persons: list[str] = []
     current: list[str] = []
-    for token in ner(text):
+    # Underthesea initializes shared tokenization/POS/chunk/NER models lazily. Concurrent
+    # first calls can see partially initialized models (e.g. featurizer=None).
+    with _NER_LOCK:
+        tokens = ner(text)
+    for token in tokens:
         word, tag = token[0], token[-1]
         if tag == "B-PER":
             if current:
@@ -118,7 +154,7 @@ _NAME_PARTICLES = {"thị", "văn", "thi", "van"}
 # So cả dạng có dấu và không dấu, không phân biệt hoa thường; chỉ giữ đúng CỤM (một chữ "Dương" đứng riêng vẫn bị che).
 _MEDICAL_TERMS = [
     "dương tính", "âm tính", "đường huyết", "đường máu", "đường niệu", "hồng cầu", "bạch cầu", "tiểu cầu",
-    "tâm thu", "tâm trương", "huyết áp", "thai nhi", "tử cung", "cổ tử cung", "phụ khoa", "sản khoa",
+    "tâm thu", "tâm trương", "huyết áp", "thai nhi", "tử cung", "cổ tử cung", "phụ khoa", "sản khoa", "nội khoa",
 ]
 _MEDICAL_RE = re.compile(
     r"(?<!\w)(?:" + "|".join(sorted({re.escape(v) for t in _MEDICAL_TERMS for v in (t, deaccent(t))}, key=len, reverse=True))
@@ -128,10 +164,14 @@ _MEDICAL_RE = re.compile(
 _SHIELD_BASE = 0xE100  # ký tự vùng riêng (không phải \w) giữ chỗ cho cụm thuật ngữ trong lúc che
 
 
-def _shield_terms(text: str) -> tuple[str, list[str]]:
+def _shield_terms(text: str, name_set: frozenset[str] | None = None) -> tuple[str, list[str]]:
     kept: list[str] = []
 
     def keep(m: re.Match[str]) -> str:
+        # Thuật ngữ trùng khớp chính xác với một biến thể tên bệnh nhân / bác sĩ → không shield,
+        # để bước che tên (_sub_words) xử lý thay thế bằng [TÊN].
+        if name_set and deaccent(m.group(0)).lower() in name_set:
+            return m.group(0)
         kept.append(m.group(0))
         return chr(_SHIELD_BASE + len(kept) - 1)
 
@@ -178,6 +218,8 @@ def _regex_pass(text: str, pid: str | None) -> tuple[str, dict[str, int]]:
     if pid:
         text, counts["PID"] = re.subn(rf"(?<!\w){re.escape(pid)}(?!\w)", "[PID]", text)
     text, counts["EMAIL"] = EMAIL_RE.subn("[EMAIL]", text)
+    text, k = SPOKEN_EMAIL_RE.subn("[EMAIL]", text)
+    counts["EMAIL"] += k
     text, counts["LINK"] = URL_RE.subn("[LINK]", text)
     text, counts["BHYT"] = BHYT_RE.subn("[BHYT]", text)
     text, counts["NGÀY SINH"] = DOB_RE.subn("[NGÀY SINH]", text)
@@ -185,6 +227,8 @@ def _regex_pass(text: str, pid: str | None) -> tuple[str, dict[str, int]]:
     counts["NGÀY SINH"] += k
     text, counts["SĐT"] = PHONE_RE.subn("[SĐT]", text)
     text, counts["CCCD"] = CCCD_RE.subn("[CCCD]", text)
+    text, k = _mask_spoken_numbers(text)  # sau mẫu số thường: chỉ bắt phần còn sót (chữ / lẫn chữ số)
+    counts["SĐT"] += k
     text, k = CMND_RE.subn("[CCCD]", text)
     counts["CCCD"] += k
     text, counts["HỘ CHIẾU"] = PASSPORT_RE.subn("[HỘ CHIẾU]", text)
@@ -268,14 +312,15 @@ def mask_text(
         return MaskResult(text=text, ok=True)
 
     masked, counts = _regex_pass(text, pid)
-    masked, shielded = _shield_terms(masked)
     name_words = _name_variants(full_name or "")
-    masked, k = _sub_words(masked, name_words, "[TÊN]")
-    counts["TÊN"] = counts.get("TÊN", 0) + k
     doc_words: list[str] = []
     for dn in doctor_names or []:
         clean = re.sub(r"^(BS\.?|Bác sĩ|ThS\.?|TS\.?)\s*", "", nfc(dn), flags=re.IGNORECASE)
         doc_words += _name_variants(clean)
+    name_set = frozenset(deaccent(w).lower() for w in [*name_words, *doc_words])
+    masked, shielded = _shield_terms(masked, name_set=name_set or None)
+    masked, k = _sub_words(masked, name_words, "[TÊN]")
+    counts["TÊN"] = counts.get("TÊN", 0) + k
     masked, counts["BS"] = _sub_words(masked, sorted(set(doc_words), key=len, reverse=True), "[BS]")
 
     ner_failed = ner is True and ner_fn is None

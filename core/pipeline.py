@@ -28,6 +28,9 @@ from core.rules.visit_infer import (
 )
 from core.security import is_valid_phone
 
+# Bump when persisted arrival calculations must be recomputed after an implementation change.
+ARRIVAL_CALCULATION_VERSION = "2026-12-02.2"
+
 
 @dataclass
 class PlannedAppt:
@@ -41,6 +44,11 @@ class PlannedAppt:
     # Loại khám + dịch vụ suy ra từ ghi chú (file OH không có cột Dịch vụ); rỗng khi file có cột Dịch vụ.
     service_plans: list[ServicePlan] = field(default_factory=list)
     basis: list[str] = field(default_factory=list)
+
+    @property
+    def visit_names(self) -> list[str]:
+        """Loại khám duy nhất, giữ thứ tự của các lịch được gộp."""
+        return list(dict.fromkeys(p.visit_name for p in self.service_plans))
 
     @property
     def service_names(self) -> list[str]:
@@ -101,7 +109,7 @@ def plan_appointment(
         if client is None:
             ai_status = "off"
         elif not mask.ok:
-            ai_status = "mask_failed"
+            ai_status = "ner_unavailable" if "NER_UNAVAILABLE" in mask.leftovers else "mask_failed"
         elif skip_ai:
             ai_status = "rules_read"
         elif task_client is None:
@@ -128,7 +136,9 @@ def plan_appointment(
         for t in source_titles(sp, catalog):
             if t not in basis:
                 basis.append(t)
-        arrival.details.append(f"Loại khám: {sp.visit_name}. Dịch vụ: " + ", ".join(x.name for x in sp.timed))
+        description = f"Loại khám: {sp.visit_name}. Dịch vụ: " + ", ".join(x.name for x in sp.timed)
+        if description not in arrival.details:
+            arrival.details.append(description)
         if sp.maybe:
             arrival.details.append("Có thể cần (nếu chưa làm – hỏi khách khi gọi): "
                                    + ", ".join(x.name for x in sp.maybe))
@@ -237,7 +247,7 @@ def review_service_rules(
         arrival.details.append(advice or str(rules["arrival"].get("urgent_advice", "Nghi cấp cứu sản – gọi khách ngay")))
         _flag(decision, "URGENT")
     if any(sp.fasting_check for sp in plans):
-        arrival.details.append("Ghi chú chỉ ghi chuẩn bị hồ sơ thủ thuật – hỏi lại hôm nay có làm (nhịn ăn) không")
+        arrival.details.append("Dịch vụ thủ thuật yêu cầu nhịn ăn; ghi chú chuẩn bị hồ sơ – xác nhận hôm nay có làm thủ thuật không")
         _flag(decision, "FASTING_CHECK")
     if arrival.waiting:
         return
@@ -256,9 +266,13 @@ def review_service_rules(
         arrival.details.append(f"Tổng thời gian tối thiểu {first.floor_minutes} phút vượt giới hạn an toàn của các "
                                "dịch vụ – kiểm lại có làm hết trong một buổi không")
         _flag(decision, "OVER_CAP")
-    # Xét nghiệm máu / nước tiểu: chưa rõ khách có phải chờ kết quả trước khi gặp bác sĩ (người dùng 18/11/2026)
+    # Chỉ hỏi lại thời gian chờ khi danh mục chưa có thời lượng tối thiểu và nguồn đã được duyệt.
     review_codes = set((catalog.get("visit_flow") or {}).get("review_services", []))
-    labs = [x.name for x in first.timed if x.code in review_codes]
+    labs = list(dict.fromkeys(
+        x.name for sp in plans for x in sp.timed if x.code in review_codes
+        and not (catalog["services"][x.code].get("min_minutes")
+                 and catalog["services"][x.code].get("min_source"))
+    ))
     if labs and not doctor:
         arrival.details.append("Có " + ", ".join(labs).lower() + " – xác nhận khách có phải chờ kết quả trước khi "
                                "gặp bác sĩ không (nếu có thì cho đến sớm hơn)")
@@ -464,6 +478,8 @@ def assign_temp_pids(rows: list[HisRow]) -> None:
     """Khách tự đặt lịch (Autobooking) thường chưa có mã bệnh nhân (HN) trên OH – người dùng xác nhận 17/11/2026.
     Gán mã tạm RIÊNG từng dòng (không gộp nhầm hai khách) và đánh dấu NO_PID để vào Cần xác nhận.
     Dòng thiếu HN mà KHÔNG phải khách tự đặt vẫn là lỗi dữ liệu (E07 – dừng nhập)."""
+    import hashlib
+
     from core.textutil import deaccent
 
     def person(r: HisRow) -> tuple[str, str]:
@@ -481,9 +497,15 @@ def assign_temp_pids(rows: list[HisRow]) -> None:
             r.pid = known[key]
             continue
         if r.booking_source == "Autobooking":
-            # cùng tên + SĐT → cùng một mã tạm (để gộp lịch)
-            r.pid = temp.setdefault(key, f"{TEMP_PID_PREFIX}-{r.appt_date:%y%m%d}-{r.row_no:03d}") \
-                if key[0] and key[1] else f"{TEMP_PID_PREFIX}-{r.appt_date:%y%m%d}-{r.row_no:03d}"
+            if key[0] and key[1]:
+                # Mã tạm ổn định theo nội dung (tên + SĐT + ngày), không theo vị trí dòng.
+                # Đảm bảo đảo thứ tự dòng không gán nhầm mã bệnh nhân (cùng tên+SĐT → cùng mã).
+                h = hashlib.md5(f"{key[0]}|{key[1]}|{r.appt_date:%y%m%d}".encode()).hexdigest()[:6]
+                default_pid = f"{TEMP_PID_PREFIX}-{r.appt_date:%y%m%d}-{h}"
+                r.pid = temp.setdefault(key, default_pid)
+            else:
+                # Không có tên / SĐT để hash → dùng row_no (vẫn không ổn định, nhưng là lỗi dữ liệu)
+                r.pid = f"{TEMP_PID_PREFIX}-{r.appt_date:%y%m%d}-{r.row_no:03d}"
             if "NO_PID" not in r.warnings:
                 r.warnings.append("NO_PID")
 

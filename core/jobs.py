@@ -3,6 +3,7 @@
 1. Gửi bản gom cảnh báo VÀNG đúng các mốc `channels.yellow_digest_times` (trước đây chỉ gửi khi có người bấm nút).
    Máy chủ khởi động lại sau mốc → gửi bù; mỗi mốc ghi vào audit_log nên không gửi trùng.
 2. Gửi lại cảnh báo ĐỎ chưa gửi được (kênh gửi lỗi lúc tạo – xem core.alerts._send_after_commit).
+   Ca ĐỎ đã gửi mà vẫn "Chưa xử lý" quá `channels.red_reminder_minutes` → nhắc lại / báo bác sĩ trực (mỗi mốc 1 lần).
 3. Mỗi ngày một lần: xóa file uploads / exports / outbox quá `retention_days`, dọn phiên đăng nhập đã hết hạn.
 
 Không gọi mạng trong lúc đang giữ khóa ghi CSDL: luôn đọc → gửi → ghi.
@@ -13,6 +14,7 @@ from __future__ import annotations
 import logging
 import os
 import threading
+from dataclasses import replace
 from datetime import datetime, timedelta
 
 from sqlalchemy import delete, select
@@ -96,6 +98,66 @@ def retry_unsent_red(at: datetime) -> int:
     return sent
 
 
+REMINDER_TEXT = {
+    "open": ("NHẮC LẠI: ca đỏ chưa ai xử lý sau {m} phút", "BÁO BÁC SĨ TRỰC: ca đỏ chưa ai xử lý sau {m} phút"),
+    # Đã gọi nhưng chưa đóng (vd thai phụ không nghe máy, điều dưỡng chỉ bấm "Lưu") – rà soát lần 4, L8.
+    "called": ("NHẮC LẠI: ca đỏ đã gọi nhưng chưa xong sau {m} phút",
+               "BÁO BÁC SĨ TRỰC: ca đỏ đã gọi nhưng chưa xong sau {m} phút"),
+    # Ca đã chuyển bác sĩ ("Chờ bác sĩ") mà bác sĩ chưa quyết định (rà soát lần 3, L2 phần còn lại).
+    "escalated": ("NHẮC LẠI: ca đỏ chờ bác sĩ quyết định sau {m} phút",
+                  "BÁO BÁC SĨ TRỰC: ca đỏ chờ bác sĩ chưa quyết định sau {m} phút"),
+}
+
+
+def remind_unhandled_red(at: datetime) -> int:
+    """Ca ĐỎ đã gửi mà chưa đóng – "Chưa xử lý" (open), "Đã gọi" (called) hoặc "Chờ bác sĩ" (escalated) – quá mốc
+    `channels.red_reminder_minutes` → gửi lại kèm chữ nhắc.
+
+    Mốc tính từ LẦN ĐỔI TRẠNG THÁI / GHI XỬ TRÍ GẦN NHẤT (handled_at; chưa ai xử lý thì từ lúc tạo) – rà soát lần 4
+    (L8): trước đây tính từ lúc tạo và mỗi mốc chỉ một lần cho cả cảnh báo, nên ca chuyển bác sĩ sau khi đã nhắc đủ
+    các mốc thì bác sĩ không bao giờ được nhắc. Mỗi giai đoạn (trạng thái + thời điểm) có bộ mốc riêng, mỗi mốc gửi
+    một lần (audit_log `alert_red_reminder`, mã "<alert_id>@<giai đoạn>:<mốc>"). Máy chủ tắt lâu, bật lại khi đã
+    qua nhiều mốc → chỉ gửi mốc cao nhất (không dội nhiều tin cùng lúc)."""
+    rules = load_rules()
+    stages = [int(m) for m in ((rules.get("channels") or {}).get("red_reminder_minutes") or []) if int(m) > 0]
+    if not stages:
+        return 0
+    channel = get_alert_channel(rules)
+    done = _done("alert_red_reminder", "")
+    with session_scope() as s:
+        rows = s.execute(
+            select(Alert, Assessment, Patient)
+            .join(Assessment, Alert.assessment_id == Assessment.id)
+            .join(FormResponse, Assessment.response_id == FormResponse.id)
+            .join(Patient, FormResponse.patient_id == Patient.id)
+            .where(Alert.level == "red", Alert.status.in_(tuple(REMINDER_TEXT)), Alert.sent_at.is_not(None),
+                   Alert.created_at <= at - timedelta(minutes=min(stages)))
+        ).all()
+        todo = []
+        for a, asm, p in rows:
+            since = max(a.created_at, a.handled_at or a.created_at)
+            phase = f"{a.id}@{a.status}-{since:%Y%m%d%H%M%S}"
+            due = [i for i, m in enumerate(stages) if since <= at - timedelta(minutes=m)]
+            if not due or f"{phase}:{due[-1]}" in done:
+                continue
+            payload = payload_for(a, p, list((asm.findings or {}).get("reasons", [])), at)
+            texts = REMINDER_TEXT[a.status]
+            text = texts[min(due[-1], len(texts) - 1)].format(m=stages[due[-1]])
+            todo.append((a.id, phase, due, replace(payload, reminder=text)))
+    sent = 0
+    for alert_id, phase, due, payload in todo:
+        try:
+            channel.send(payload)
+        except Exception as e:  # noqa: BLE001 – lần sau (1 phút) thử lại
+            audit.log("alert_send_failed", "alert", alert_id, {"error": type(e).__name__, "reminder": True})
+            continue
+        for i in due:  # mốc thấp hơn coi như đã qua – không gửi bù
+            if f"{phase}:{i}" not in done:
+                audit.log("alert_red_reminder", "alert", f"{phase}:{i}", {"minutes": stages[i], "sent": i == due[-1], "rules_version": rules.rules_version})
+        sent += 1
+    return sent
+
+
 def daily_maintenance(at: datetime) -> dict[str, int] | None:
     day = at.date().isoformat()
     if _done("daily_maintenance", day):
@@ -115,7 +177,7 @@ def daily_maintenance(at: datetime) -> dict[str, int] | None:
 
 def tick(at: datetime | None = None) -> None:
     at = at or now()
-    for job in (run_digests, retry_unsent_red, daily_maintenance):
+    for job in (run_digests, retry_unsent_red, remind_unhandled_red, daily_maintenance):
         try:
             job(at)
         except Exception:  # một việc lỗi không làm dừng các việc khác / vòng lặp

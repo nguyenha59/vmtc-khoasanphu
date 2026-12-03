@@ -3,16 +3,16 @@
 # Danh mục loại khám → dịch vụ → câu trích nguồn chính thống (bản chụp trang ở knowledge/sources/snapshots/).
 # AI chỉ chọn loại khám / dịch vụ trong danh mục; CODE tự tính giờ đến từ min_minutes (nguồn cấp A hoặc nội bộ cấp N).
 # minutes_early = số dự phòng (chưa có căn cứ); min_minutes = tối thiểu có nguồn; max_minutes_early = giới hạn an toàn.
-version: 1.13.0
-checked_at: '2026-11-20'
+version: 1.17.0
+checked_at: '2026-12-02'
 approval:
   by: Người dùng (chủ dự án)
   role: Chủ dự án
-  at: 20/11/2026
-  summary: Câu trích gắn bản chụp trang gốc (knowledge/sources/snapshots) và kiểm nguyên văn; tách 8 câu gộp / có chú thích thành câu nguyên văn
-    + cột Ghi chú; NGUOI_DUNG_1811 chuyển cấp N (quyết định nội bộ, tạm, xem lại trước 18/12/2026)
-  imported_at: '2026-11-20T15:44:20+07:00'
-  previous_version: 1.12.0
+  at: 02/12/2026
+  summary: 'Yêu cầu sửa 6 lỗi: XN + siêu âm chạy song song, 15 + max(75, 20) = 90 phút; không tự thêm Doppler từ mốc tuần thai hay AI khi ghi
+    chú không yêu cầu. Giữ các dịch vụ Doppler được ghi rõ; yêu cầu nhịn ăn của thủ thuật không bị xóa bởi chuẩn bị hồ sơ.'
+  imported_at: '2026-12-02T10:26:02+07:00'
+  previous_version: 1.15.0
 visit_flow:
   appointment_is: doctor
   services_before_doctor: true
@@ -160,9 +160,22 @@ visit_flow:
     - SA_DAU_DO
     - DOPPLER
     - NT
+  parallel_groups:
+    Xét nghiệm và siêu âm:
+    - XN_MAU
+    - XN_NUOC_TIEU
+    - XN_TIEN_PHAU
+    - OGTT
+    - SA_2D
+    - SA_4D
+    - SA_DAU_DO
+    - DOPPLER
+    - NT
   review_services:
   - XN_MAU
   - XN_NUOC_TIEU
+  explicit_only_services:
+  - DOPPLER
 services:
   KHAM:
     name: Khám bác sĩ
@@ -248,7 +261,7 @@ services:
     note: '[CẦN XÁC NHẬN] CTG tối thiểu 30 phút (VMC_CTG), NST ~60 phút (VMC_NST) → đề xuất 45'''
   XN_MAU:
     name: Xét nghiệm máu
-    minutes_early: 30
+    minutes_early: 90
     max_minutes_early: 120
     fasting: false
     source: TA_TRUOC_KHAM
@@ -257,18 +270,22 @@ services:
     - lay mau
     - xn mau
     - cong thuc mau
+    min_minutes: 75
+    min_source: NGUOI_DUNG_0212
   XN_NUOC_TIEU:
     name: Xét nghiệm nước tiểu
-    minutes_early: 30
+    minutes_early: 90
     max_minutes_early: 120
     fasting: false
     source: VMC_XN_THIET_YEU
     keywords:
     - nuoc tieu
+    min_minutes: 75
+    min_source: NGUOI_DUNG_0212
   OGTT:
     name: Nghiệm pháp dung nạp glucose 75 g
-    minutes_early: 30
-    max_minutes_early: 180
+    minutes_early: 165
+    max_minutes_early: 200
     fasting: true
     source: VMC_OGTT
     keywords:
@@ -278,13 +295,13 @@ services:
     - test duong
     - 75g
     conditional: true
-    min_minutes: 120
-    min_source: VMC_OGTT
-    note: '[CẦN XÁC NHẬN] nhịn đói ≥ 8 giờ, kéo dài ~2 giờ (VMC_OGTT) – số phút giữ như XN, trần 180'''
+    min_minutes: 150
+    min_source: NGUOI_DUNG_0212
+    note: Nhịn đói ≥ 8–10h, 3 lần lấy máu (0h + 1h + 2h) → ~150 phút; chỉ làm sáng (02/12/2026)
   DOUBLE_TEST:
     name: Double test
-    minutes_early: 30
-    max_minutes_early: 120
+    minutes_early: 15
+    max_minutes_early: 60
     fasting: false
     source: VMC_DOUBLE
     keywords:
@@ -293,8 +310,8 @@ services:
     conditional: true
   TRIPLE_TEST:
     name: Triple test
-    minutes_early: 30
-    max_minutes_early: 120
+    minutes_early: 15
+    max_minutes_early: 60
     fasting: false
     source: VMC_XN_THIET_YEU
     keywords:
@@ -303,16 +320,16 @@ services:
     conditional: true
   NIPT:
     name: NIPT
-    minutes_early: 30
-    max_minutes_early: 120
+    minutes_early: 15
+    max_minutes_early: 60
     fasting: false
     source: UOC_LUONG
     keywords: []
     conditional: true
   GBS:
     name: Xét nghiệm liên cầu nhóm B (GBS)
-    minutes_early: 30
-    max_minutes_early: 120
+    minutes_early: 15
+    max_minutes_early: 60
     fasting: false
     source: VMC_GBS
     keywords:
@@ -320,8 +337,8 @@ services:
     conditional: true
   BHCG:
     name: Beta hCG
-    minutes_early: 30
-    max_minutes_early: 120
+    minutes_early: 15
+    max_minutes_early: 60
     fasting: false
     source: VMC_BHCG
     keywords:
@@ -330,8 +347,8 @@ services:
     conditional: true
   SOI_DICH:
     name: Soi tươi dịch âm đạo
-    minutes_early: 30
-    max_minutes_early: 120
+    minutes_early: 15
+    max_minutes_early: 60
     fasting: false
     source: VMC_SOI_TUOI
     keywords:
@@ -340,10 +357,13 @@ services:
     - khi hu
     - huyet trang
     - dich am dao
+    min_minutes: 0
+    min_source: NGUOI_DUNG_0212
+    note: Bác sĩ lấy mẫu ngay khi khám, đọc kết quả tại chỗ – khách không cần đến sớm để chờ. Chỉ tiếp đón 15 phút (người dùng chốt 02/12/2026)
   PAP:
     name: Tầm soát ung thư cổ tử cung (Pap/HPV)
-    minutes_early: 30
-    max_minutes_early: 120
+    minutes_early: 15
+    max_minutes_early: 60
     fasting: false
     source: VMC_KHAM_PK
     keywords:
@@ -353,9 +373,9 @@ services:
     - phet te bao
   XN_TIEN_PHAU:
     name: Xét nghiệm tiền phẫu (máu, đông máu, sinh hóa, điện tim, X-quang)
-    minutes_early: 60
+    minutes_early: 120
     max_minutes_early: 180
-    fasting: false
+    fasting: true
     source: TA_TIEN_ME
     keywords:
     - tien phau
@@ -365,7 +385,8 @@ services:
     - dien tim
     - x quang
     - xquang
-    note: Không tự dặn nhịn ăn – nguồn VMC_PHAU_THUAT (nhịn 6 tiếng) là cho ngày mổ; ghi chú ghi 'nhịn ăn' thì mới dặn
+    min_minutes: 105
+    min_source: NGUOI_DUNG_0212
   KHAM_GAY_ME:
     name: Khám gây mê (tiền mê)
     minutes_early: 60
@@ -526,6 +547,17 @@ visit_types:
     - sau hut buong
     - tk sau hut
     - tai kham sau hut
+    exclude_services:
+    - THU_THUAT
+  POST_PROCEDURE:
+    name: Tái khám sau thủ thuật (LEEP, khoét chóp…)
+    services:
+    - KHAM
+    source: VMC_LEEP
+    keywords:
+    - sau leep
+    - sau khoet chop
+    - sau thu thuat
     exclude_services:
     - THU_THUAT
   PREOP:
@@ -831,6 +863,12 @@ done_markers:
 - làm rồi
 - có kết quả
 - đã xong
+- đọc kết quả
+- đọc kq
+- xem kết quả
+- xem kq
+- lấy kết quả
+- lấy kq
 ga_milestones:
 - from_week: 11
   to_week: 13
@@ -861,12 +899,6 @@ ga_milestones:
   - OGTT
   source: VMC_OGTT
   confirm: true
-- from_week: 30
-  to_week: 32
-  to_day: 6
-  services:
-  - DOPPLER
-  source: VMC_VAI_TRO_SA
 - from_week: 35
   to_week: 37
   to_day: 6
@@ -1438,6 +1470,21 @@ sources:
     used_for: —
     info: Mô tả gói không nhất quán (vd 'không giới hạn số lần khám')
     check_note: Không dùng
+  NGUOI_DUNG_0212:
+    title: Thời gian chờ kết quả XN nhóm A/B/C, chốt 02/12/2026
+    url: ''
+    tier: N
+    verified: true
+    org: Nội bộ (chủ dự án)
+    info: 'Người dùng (chủ dự án) chốt 02/12/2026: XN thường quy (nhóm A) lấy mẫu 15'' + chờ 60'' = 75''; XN tiền phẫu (nhóm B) lấy mẫu 15'' +
+      chờ 90'' = 105''; OGTT (nhóm C) quy trình 3 lần lấy máu 2h = 150''; SA làm song song trong lúc chờ XN → chỉ tính loại lâu nhất; giờ đến
+      sớm nhất = 07:00. Chốt, không xem lại.'
+    checked_at: '2026-12-02'
+    check_note: Căn cứ từ Vinmec/Tâm Anh/tiêu chuẩn quốc tế (người dùng tra cứu và chốt 02/12/2026)
+    internal: true
+    decided_by: Người dùng (chủ dự án)
+    review_by: '2027-06-02'
+    decision_status: final
   NGUOI_DUNG_1811:
     title: Thời lượng siêu âm 2D / đầu dò / Doppler 20 phút, chốt 18/11/2026
     url: ''

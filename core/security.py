@@ -67,13 +67,21 @@ class MissingUsersFile(RuntimeError):
     """Chưa có file tài khoản (config/users.yaml không đưa lên GitHub – tạo bằng scripts/make_key.py)."""
 
 
+_fernet_instance: Fernet | None = None
+_fernet_key: str = ""
+
+
 def _fernet() -> Fernet:
+    global _fernet_instance, _fernet_key
     key = os.environ.get("APP_SECRET_KEY", "").strip()
     if not key:
         raise MissingSecretKey(
             "Chưa đặt APP_SECRET_KEY. Chạy: python scripts/make_key.py rồi chép vào file .env"
         )
-    return Fernet(key.encode())
+    if _fernet_instance is None or key != _fernet_key:
+        _fernet_instance = Fernet(key.encode())
+        _fernet_key = key
+    return _fernet_instance
 
 
 def encrypt(value: str | None) -> str | None:

@@ -12,8 +12,6 @@ import sys
 from datetime import date
 from pathlib import Path
 
-import pandas as pd
-
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
@@ -21,6 +19,7 @@ from core.config import load_env, load_his_columns, load_rules  # noqa: E402
 from core.ingest.his_reader import present_fields, read_raw, standardize  # noqa: E402
 from core.pipeline import process_his  # noqa: E402
 from core.rules.review import reason_label  # noqa: E402
+from core.safe_files import df_to_xlsx_bytes  # noqa: E402
 
 
 def main() -> None:
@@ -46,7 +45,7 @@ def main() -> None:
     from core.ai.llm_client import MockClient, make_client
 
     client = make_client(rules) if args.ai else MockClient()
-    res = process_his(raw, his, rules, d, client=client, ner=False)
+    res = process_his(raw, his, rules, d, client=client, ner=args.ai)
     if not res.ok:
         sys.exit("File lỗi: " + "; ".join(i["message"] for i in res.report.as_dicts() if i["fatal"]))
 
@@ -65,7 +64,7 @@ def main() -> None:
         ex = p.extraction
         for row_no in p.merged.merged_from:
             i = row_no - 2
-            out.loc[i, "Loại khám"] = " · ".join(sp.visit_name for sp in p.service_plans)
+            out.loc[i, "Loại khám"] = " · ".join(p.visit_names)
             out.loc[i, "Dịch vụ dự kiến"] = ", ".join(p.service_names)
             out.loc[i, "Đến trước (phút)"] = str(mins)
             out.loc[i, "Giờ đến"] = (a.arrival_time.strftime("%H:%M") if a.arrival_time
@@ -76,8 +75,7 @@ def main() -> None:
             out.loc[i, "Nhịn ăn"] = "Có" if any(sp.fasting for sp in p.service_plans) else ""
             out.loc[i, "Model AI"] = f"{ex.model} · {ex.prompt_version}" if ex else ""
     dst = Path(args.out) if args.out else src.with_name(src.stem + "_gio_den.xlsx")
-    with pd.ExcelWriter(dst) as w:
-        out.to_excel(w, index=False, sheet_name="Giờ đến")
+    dst.write_bytes(df_to_xlsx_bytes(out, sheet_name="Giờ đến", freeze_header=True))
     print(f"Đã ghi {dst} – {len(res.planned)} lịch, cần xác nhận "
           f"{sum(1 for p in res.planned if [r for r in p.decision.reasons if r != 'BAD_PHONE'])}")
 

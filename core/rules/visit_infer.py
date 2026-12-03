@@ -221,8 +221,11 @@ def infer_services(
     services_cfg: dict[str, Any] = catalog["services"]
     types_cfg: dict[str, Any] = catalog["visit_types"]
     added: dict[str, PlannedService] = {}
+    explicit_only = set((catalog.get("visit_flow") or {}).get("explicit_only_services", []))
 
     def add(code: str, why: str, source: str | None = None, confirm: bool = False) -> None:
+        if code in explicit_only and why not in ("note", "service_column", "safety"):
+            return
         if code in services_cfg and code not in added:
             svc = services_cfg[code]
             cond = bool(svc.get("conditional")) and why not in ("note", "service_column")
@@ -240,6 +243,7 @@ def infer_services(
     needs_kw = (catalog.get("visit_flow") or {}).get("ai_needs_keyword_types", [])
     if ai_visit_type in needs_kw and rule_type != ai_visit_type:
         ai_visit_type = None  # vd AI đoán "đăng ký gói" mà ghi chú không có "đăng ký / dky / mua gói" (CBNV ≠ gói)
+        ai_services = None  # dịch vụ AI chọn theo loại khám bị loại cũng bỏ ("tư vấn gói" ≠ làm XN + SA của gói)
     if ai_visit_type in types_cfg and ai_visit_type not in ("OTHER",):
         # AI chọn loại khám; quy tắc chỉ thắng khi AI trả loại chung chung còn quy tắc thấy loại cụ thể.
         generic = (catalog.get("visit_flow") or {}).get("generic_visit_types", ["ANC", "GYN", "OTHER"])
@@ -308,11 +312,10 @@ def infer_services(
     note_fasting = any(_has(_plain(note), k) for k in flow_cfg.get("fasting_note_keywords", []))
     svc_fasting = any(bool(services_cfg[s.code].get("fasting")) for s in plan.timed)
     prep_only = any(_has(_plain(note), k) for k in flow_cfg.get("prep_only_keywords", []))
+    plan.fasting = svc_fasting or note_fasting
     if svc_fasting and prep_only and not note_fasting and plan.visit_type not in flow_cfg.get("prep_only_exempt_types", []):
-        # "chuẩn bị hồ sơ LEEP": hôm nay chưa chắc làm thủ thuật → không tự dặn nhịn ăn, hỏi lại (rà soát 18/11/2026)
-        plan.fasting, plan.fasting_check = False, True
-    else:
-        plan.fasting = svc_fasting or note_fasting
+        # Chưa chắc làm thủ thuật hôm nay, nhưng không xóa yêu cầu nhịn ăn của dịch vụ đã chọn (02/12/2026).
+        plan.fasting_check = True
     return plan
 
 
@@ -357,20 +360,44 @@ def sourced_floor(plan: ServicePlan, catalog: dict[str, Any]) -> tuple[int, list
     if flow.get("services_before_doctor", False):
         # Nhóm làm trong 1 lần (vd nhiều loại siêu âm) → chỉ tính loại lâu nhất (người dùng 18/11/2026)
         group_of = {code: g for g, codes in (flow.get("one_session_groups") or {}).items() for code in codes}
+        # parallel_groups: dịch vụ làm song song (XN + SA) → lấy max toàn nhóm, không cộng dồn (02/12/2026)
+        parallel_of = {code: pg for pg, codes in (flow.get("parallel_groups") or {}).items() for code in codes}
         best: dict[str, Any] = {}
         members: dict[str, list[str]] = {}
+        parallel_best: dict[str, Any] = {}  # group_name → (name, mm, src)
+        parallel_members: dict[str, list[tuple[str, int]]] = {}
         for s in plan.timed:
             svc = catalog["services"][s.code]
             if not svc.get("min_minutes"):
                 continue
+            mm = int(svc["min_minutes"])
+            pg = parallel_of.get(s.code)
+            if pg is not None:
+                # Dịch vụ trong nhóm song song: chỉ giữ loại lâu nhất
+                parallel_members.setdefault(pg, []).append((s.name, mm))
+                if svc.get("min_source") and svc["min_source"] not in srcs:
+                    srcs.append(str(svc["min_source"]))
+                cur = parallel_best.get(pg)
+                if cur is None or mm > cur[1]:
+                    parallel_best[pg] = (s.name, mm, svc.get("min_source"))
+                continue
             g = group_of.get(s.code)
             if g is None:
-                best[s.code] = (s.name, int(svc["min_minutes"]), svc.get("min_source"))
+                best[s.code] = (s.name, mm, svc.get("min_source"))
                 continue
             members.setdefault(g, []).append(s.name.removeprefix(f"{g} "))  # "Siêu âm 4D" → "4D" trong nhóm
             cur = best.get(f"group:{g}")
-            if cur is None or int(svc["min_minutes"]) > cur[1]:
-                best[f"group:{g}"] = (s.name, int(svc["min_minutes"]), svc.get("min_source"))
+            if cur is None or mm > cur[1]:
+                best[f"group:{g}"] = (s.name, mm, svc.get("min_source"))
+        # Nhóm song song: mỗi nhóm đóng góp max một lần (SA trong lúc chờ XN → chỉ tính cái lâu nhất)
+        for pg, (name, mm, src) in parallel_best.items():
+            if len(parallel_members[pg]) > 1:
+                durations = ", ".join(f"{n} {m}'" for n, m in parallel_members[pg])
+                name = f"{pg} (song song, lấy max: {durations})"
+            total += mm
+            parts.append((name, mm))
+            if src and src not in srcs:
+                srcs.append(str(src))
         for key, (name, mm, src) in best.items():
             if key.startswith("group:") and len(members[key[6:]]) > 1:
                 name = f"{key[6:]} ({' + '.join(members[key[6:]])} – làm 1 lần, tính loại lâu nhất)"

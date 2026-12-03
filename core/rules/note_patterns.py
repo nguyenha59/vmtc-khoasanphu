@@ -20,6 +20,9 @@ _EARLY_RE = re.compile(
 _GA_WD_RE = re.compile(r"(\d{1,2})\s*(?:w|tuan)\s*(\d)\s*(?:d|ngay)\b", re.IGNORECASE)
 _GA_PLUS_RE = re.compile(r"(?<![\d:])(\d{1,2})\s*\+\s*(\d)(?!\d)")
 _GA_W_RE = re.compile(r"(\d{1,2})\s*(?:w|tuan)\b", re.IGNORECASE)
+_GA_PREFIX_DAY_RE = re.compile(r"\btuan\s*(\d{1,2})(?!\d)\s*[,;+]?\s*ngay\s*(\d)(?!\d)", re.IGNORECASE)
+_GA_PREFIX_WD_RE = re.compile(r"\btuan\s*(\d{1,2})(?!\d)\s*[,;+]?\s*(\d)\s*(?:d|ngay)\b", re.IGNORECASE)
+_GA_PREFIX_W_RE = re.compile(r"\btuan\s*(\d{1,2})(?!\d)", re.IGNORECASE)
 
 
 def find_explicit_time(note: str) -> time | None:
@@ -87,7 +90,10 @@ def time_in_note(value: str, note: str) -> bool:
 def find_ga(note: str) -> tuple[int, int | None] | None:
     """Tìm tuần thai: '32w', 'tt 24 tuan 3 ngay', 'TT 24+3'. Trả (tuần, ngày|None)."""
     text = deaccent(nfc(note)).lower()
-    for rx, has_days in ((_GA_WD_RE, True), (_GA_PLUS_RE, True), (_GA_W_RE, False)):
+    for rx, has_days in (
+        (_GA_WD_RE, True), (_GA_PLUS_RE, True), (_GA_PREFIX_DAY_RE, True),
+        (_GA_PREFIX_WD_RE, True), (_GA_W_RE, False), (_GA_PREFIX_W_RE, False),
+    ):
         m = rx.search(text)
         if m:
             w = int(m.group(1))

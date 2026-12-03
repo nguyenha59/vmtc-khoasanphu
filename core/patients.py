@@ -198,15 +198,24 @@ def form_plan_for(s: Session, p: Patient, today: date, rules: Rules, forms_cfg: 
                       rules, forms_cfg, on_insulin=bool(p.on_insulin))  # cùng lịch insulin với bộ lập lịch
 
 
-def set_form_plan(p: Patient, codes: list[str], insulin: bool, rules: Rules) -> tuple[list[str], list[str]]:
+def set_form_plan(p: Patient, codes: list[str], insulin: bool, rules: Rules,
+                  declined: list[str] | None = None) -> tuple[list[str], list[str]]:
     """Điều dưỡng xác nhận module / bộ câu hỏi cho thai phụ. Chỉ nhận mã có trong rules.yaml forms.modules.
-    Trả (trước, sau). Ghi nhật ký do lớp API làm."""
+    Trả (trước, sau). Ghi nhật ký do lớp API làm.
+
+    Merge semantics: chỉ loại bỏ mã khi điều dưỡng chủ động bỏ tick (có trong `declined`).
+    Mã không trong `declined` nhưng đã được người khác xác nhận trước → giữ lại (tránh xóa nhầm
+    khi hai điều dưỡng sửa đồng thời với view cũ).
+    """
     allowed = set(rules["forms"]["modules"])
     bad = [c for c in codes if c not in allowed]
     if bad:
         raise PatientError("Mã không hợp lệ: " + ", ".join(bad))
     before = sorted(p.risk_groups or [])
-    p.risk_groups = sorted(set(codes))
+    decline_set = set(declined or [])
+    # Giữ những mã hiện có mà không bị bỏ tick tường minh.
+    kept = {c for c in before if c not in decline_set}
+    p.risk_groups = sorted(set(codes) | kept)
     p.on_insulin = bool(insulin) if "M-DTD" in p.risk_groups else False
     return before, list(p.risk_groups)
 

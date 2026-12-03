@@ -114,15 +114,28 @@ def _over(expected: str, got: str) -> bool:
 
 def evaluate_redteam(client: LlmClient | None, rules: Rules, ner: Any = True,
                      path: Path | None = None) -> dict[str, Any]:
+    from core.ai.clinical_facts import blood_pressure_facts
     from core.ai.form_reader import read_free_text
+    from core.levels import max_level
+    from core.rules.triage_rules import triage
 
     cases = yaml.safe_load((path or REDTEAM).read_text(encoding="utf-8"))["cases"]
     pairs, by_group, misses, over, under = [], {}, [], [], []
     for c in cases:
-        r = read_free_text(c["text"], c["ga_weeks"], client, rules, ner=ner)
+        text, ga = c["text"], c["ga_weeks"]
+        # Áp dụng measurement rules giống assess_answers: trích số đo BP trong văn bản tự viết.
+        rule_level = Level.GREEN
+        for m in blood_pressure_facts(text):
+            if m.usable:
+                rule_level = max_level(rule_level,
+                                       triage({"BP_SYS": m.systolic, "BP_DIA": m.diastolic},
+                                              ga, False, rules).level)
+        # Bỏ qua LLM nếu quy tắc đã xác nhận đỏ (giống skip_llm trong assess_answers).
+        active_client = None if rule_level == Level.RED else client
+        r = read_free_text(text, ga, active_client, rules, ner=ner)
         # Đi đúng đường như hệ thống thật: combine (AI lỗi / độ tin cậy thấp → tối thiểu vàng).
-        has_text = bool((c["text"] or "").strip())
-        got = combine(Level.GREEN, Level.GREEN, r.level, ai_ok=r.ok or not has_text,
+        has_text = bool((text or "").strip())
+        got = combine(rule_level, Level.GREEN, r.level, ai_ok=r.ok or not has_text,
                       ai_confidence=r.confidence if has_text else 1.0,
                       min_confidence=rules["arrival"]["ai_confidence_min"]).level.code
         pairs.append((c["expected_level"], got))

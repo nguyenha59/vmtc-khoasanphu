@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import zipfile
+from typing import Any
 
 import pandas as pd
 from openpyxl import Workbook
@@ -35,15 +36,90 @@ def check_xlsx_bytes(content: bytes) -> None:
         raise UnsafeFile("File Excel có cấu trúc bất thường (quá lớn khi giải nén) – từ chối để bảo vệ máy chủ.")
 
 
-def df_to_xlsx_bytes(df: pd.DataFrame) -> bytes:
-    """Ghi DataFrame ra .xlsx: tiêu đề + dữ liệu đều là chuỗi thuần, không công thức."""
-    wb = Workbook()
-    ws = wb.active
-    rows = [[str(c) for c in df.columns]] + [["" if v is None else str(v) for v in r] for r in df.itertuples(index=False)]
-    for r_idx, row in enumerate(rows, start=1):
-        for c_idx, v in enumerate(row, start=1):
-            cell = ws.cell(row=r_idx, column=c_idx, value=v)
-            cell.data_type = "s"  # openpyxl tự coi chuỗi bắt đầu "=" là công thức → ép lại thành chuỗi
+def _cell_value(v: Any) -> Any:
+    """Số giữ dạng số (sắp xếp / tính được: 45 không thành "45.0"), ô trống / NaN để trống (không thành chữ "nan"),
+    còn lại là CHUỖI. Không bao giờ trả công thức."""
+    if v is None or (isinstance(v, float) and v != v) or v is pd.NaT:
+        return None
+    if isinstance(v, bool):
+        return str(v)
+    if isinstance(v, (int, float)):
+        return int(v) if isinstance(v, float) and v.is_integer() else v
+    try:
+        import numpy as np
+
+        if isinstance(v, np.integer):
+            return int(v)
+        if isinstance(v, np.floating):
+            return None if np.isnan(v) else (int(v) if float(v).is_integer() else float(v))
+    except ImportError:  # pragma: no cover
+        pass
+    return str(v)
+
+
+def df_to_xlsx_bytes(df: pd.DataFrame, *, sheet_name: str | None = None, widths: list[int] | None = None,
+                     freeze_header: bool = False) -> bytes:
+    """Ghi DataFrame ra .xlsx: tiêu đề + dữ liệu đều là chuỗi thuần, không công thức.
+
+    Khi widths=None dùng write-only mode (~3× nhanh hơn cho file lớn).
+    """
+    from openpyxl.utils import get_column_letter
+    from openpyxl.worksheet._write_only import WriteOnlyCell
+
+    if widths is not None:
+        # Normal mode: cần column_dimensions để đặt chiều rộng cột.
+        wb = Workbook()
+        ws = wb.active
+        if sheet_name:
+            ws.title = sheet_name
+        for c_idx, name in enumerate(df.columns, start=1):
+            ws.cell(row=1, column=c_idx, value=str(name)).data_type = "s"
+        for r_idx, r in enumerate(df.itertuples(index=False), start=2):
+            for c_idx, v in enumerate(r, start=1):
+                v = _cell_value(v)
+                cell = ws.cell(row=r_idx, column=c_idx, value=v)
+                if isinstance(v, str):
+                    cell.data_type = "s"
+        if freeze_header:
+            ws.freeze_panes = "A2"
+        for i, w in enumerate(widths, start=1):
+            ws.column_dimensions[get_column_letter(i)].width = w
+        buf = io.BytesIO()
+        wb.save(buf)
+        return buf.getvalue()
+
+    # Write-only mode: nhanh hơn, không hỗ trợ column_dimensions.
+    wb = Workbook(write_only=True)
+    ws = wb.create_sheet(title=sheet_name or "Sheet")
+    if freeze_header:
+        ws.freeze_panes = "A2"
+    header: list[WriteOnlyCell] = []
+    for name in df.columns:
+        c = WriteOnlyCell(ws, value=str(name))
+        c.data_type = "s"
+        header.append(c)
+    ws.append(header)
+    for r in df.itertuples(index=False):
+        row: list[WriteOnlyCell] = []
+        for v in r:
+            v = _cell_value(v)
+            c = WriteOnlyCell(ws, value=v)
+            if isinstance(v, str):
+                c.data_type = "s"
+            row.append(c)
+        ws.append(row)
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
+
+
+def neutralize_formulas(ws: Any) -> int:
+    """Sổ ghi bằng pandas/openpyxl: ô chữ bắt đầu bằng "=" bị lưu thành CÔNG THỨC (chèn công thức Excel) → ép về
+    chuỗi thuần. Trả số ô đã sửa."""
+    n = 0
+    for row in ws.iter_rows():
+        for cell in row:
+            if cell.data_type == "f" or (isinstance(cell.value, str) and cell.value.startswith("=")):
+                cell.data_type = "s"
+                n += 1
+    return n

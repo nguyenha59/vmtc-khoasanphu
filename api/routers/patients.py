@@ -69,7 +69,7 @@ def list_patients(q: str = Query("", max_length=60), program: Literal["all", "pa
     today, key = _today(), q.strip().lower()
     with session_scope() as s:
         rows = s.execute(select(Patient, PatientProgram).outerjoin(PatientProgram, PatientProgram.patient_id == Patient.id)
-                         .where(Patient.edd.is_not(None)).order_by(Patient.code)).all()
+                         .order_by(Patient.code)).all()
         next_appt = dict(s.execute(select(Appointment.patient_id, func.min(Appointment.appt_date))
                                    .where(Appointment.appt_date >= today).group_by(Appointment.patient_id)).all())
         items = []
@@ -183,7 +183,7 @@ def confirm_form_plan(patient_id: int, body: FormPlanIn, user: CurrentUser = Dep
             # (giao diện hiện sẵn đã tick). Không suy ra từ việc lưu thay đổi khác.
             suggested = set(auto_applicable_codes(s, p, _today(), rules, forms_cfg))
             explicit = (set(body.declined) & suggested) - set(body.codes)
-            before, after = set_form_plan(p, body.codes, body.insulin, rules)
+            before, after = set_form_plan(p, body.codes, body.insulin, rules, declined=body.declined)
             declined = record_plan_declines(s, p, sorted(set(before) | explicit), after, user.user_id, now())
         except PatientError as e:
             raise HTTPException(422, str(e)) from e

@@ -89,11 +89,13 @@ def get_form(token: str) -> dict:
         p = s.get(Patient, t.patient_id) if t is not None and err is None else None
         if err or p is None:
             raise HTTPException(404, {"message": err or "Đường dẫn không hợp lệ.", "clinic": _clinic()})
-        code, form_code = p.code, t.form_code
+        form_code = t.form_code
         sel = selection_for(s, token)
         qcodes = [x["code"] for x in sel if x["code"] in forms_cfg.questions] if sel else _questions_for(s, p, t, forms_cfg)
         group_label = {x["code"]: x.get("group_label") for x in sel or []}
         names = [forms_cfg.forms[c]["name"] for c in token_form_codes(s, t) if c in forms_cfg.forms]
+    if form_code not in forms_cfg.forms:
+        raise HTTPException(409, {"message": "Form này không còn trong cấu hình hệ thống.", "clinic": _clinic()})
     fdef = forms_cfg.forms[form_code]
     questions = []
     for q in qcodes:
@@ -104,7 +106,8 @@ def get_form(token: str) -> dict:
     if fdef.get("epds"):
         epds = {"options": forms_cfg.epds["options"],
                 "items": [{"key": k, "text": v} for k, v in forms_cfg.epds["items"].items()]}
-    return {"code": code, "form": form_code, "name": " + ".join(names), "period": fdef.get("period"),
+    # Không trả mã thai phụ (rà soát 20/11/2026, B7): tin nhắn bị chuyển tiếp thì người nhận không biết mã nội bộ.
+    return {"form": form_code, "name": " + ".join(names), "period": fdef.get("period"),
             "questions": questions, "epds": epds, "clinic": _clinic(), "yesno": YESNO}
 
 
@@ -136,6 +139,8 @@ async def submit(token: str, body: SubmitIn) -> dict:
             allowed = {x["code"] for x in sel}
         else:
             allowed = set(_questions_for(s, p0, t, forms_cfg)) if p0 is not None else set()
+    if form_code not in forms_cfg.forms:
+        raise HTTPException(409, {"message": "Form này không còn trong cấu hình hệ thống.", "clinic": _clinic()})
     fdef = forms_cfg.forms[form_code]
     epds_keys = set(forms_cfg.epds["items"]) if fdef.get("epds") else set()
     answers: dict[str, object] = {}
@@ -186,7 +191,7 @@ async def submit(token: str, body: SubmitIn) -> dict:
             return asm.level, p.code
 
     try:
-        level, code = await run_in_threadpool(work)
+        level, _code = await run_in_threadpool(work)
     except FormAlreadySubmitted as e:
         raise HTTPException(409, {"message": "Đường dẫn không còn hiệu lực hoặc form đã được gửi.", "clinic": _clinic()}) from e
-    return {"level": level, "code": code, "reminder": fdef.get("reminder"), "clinic": _clinic()}
+    return {"level": level, "reminder": fdef.get("reminder"), "clinic": _clinic()}

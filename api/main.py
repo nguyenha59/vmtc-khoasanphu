@@ -44,6 +44,25 @@ MAX_BODY_BYTES = 20 * 1024 * 1024  # file HIS / danh sách đến lớn nhất h
 MAX_PUBLIC_BODY_BYTES = 64 * 1024  # form thai phụ: vài chục câu + 2000 ký tự tự viết
 
 
+def ollama_url_problem(url: str) -> str | None:
+    """Rà soát 20/11/2026 (B13): production chỉ gửi văn bản tới Ollama TRONG bệnh viện – localhost, IP nội bộ
+    (10.x, 172.16–31.x, 192.168.x, fc00::/7) hoặc máy khai báo trong OLLAMA_ALLOWED_HOSTS (tên máy nội bộ)."""
+    import ipaddress
+    from urllib.parse import urlsplit
+
+    host = (urlsplit(url).hostname or "").lower()
+    allowed = {h.strip().lower() for h in (os.environ.get("OLLAMA_ALLOWED_HOSTS") or "").split(",") if h.strip()}
+    if host in {"localhost"} | allowed:
+        return None
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return f"OLLAMA_URL trỏ tới '{host}' – production chỉ cho máy nội bộ (thêm vào OLLAMA_ALLOWED_HOSTS nếu là máy của bệnh viện)"
+    if ip.is_loopback or (ip.is_private and not ip.is_link_local):
+        return None
+    return f"OLLAMA_URL trỏ ra ngoài ({host}) – dữ liệu không được rời bệnh viện"
+
+
 def production_problems() -> list[str]:
     """Điều kiện tối thiểu để chạy APP_ENV=production. Rỗng = được phép khởi động."""
     problems = []
@@ -51,6 +70,12 @@ def production_problems() -> list[str]:
         problems.append("LLM_PROVIDER=openai gửi dữ liệu ra ngoài – chỉ dùng với dữ liệu giả")
     if os.environ.get("APP_COOKIE_SECURE") != "1":
         problems.append("APP_COOKIE_SECURE phải = 1 (chạy sau HTTPS)")
+    if (bad := ollama_url_problem(os.environ.get("OLLAMA_URL") or "http://localhost:11434")) is not None:
+        problems.append(bad)
+    import importlib.util
+
+    if importlib.util.find_spec("underthesea") is None:  # thiếu NER → tên người thân trong văn bản tự do có thể lọt
+        problems.append("thiếu thư viện underthesea (nhận diện tên người trước khi che dữ liệu)")
     for u in load_users():
         h = u.get("password_hash", "").encode()
         if any(bcrypt.checkpw(p.encode(), h) for p in DEMO_PASSWORDS):

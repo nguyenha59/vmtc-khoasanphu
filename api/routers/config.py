@@ -32,7 +32,8 @@ def config(user: CurrentUser = Depends(require("view_config"))) -> dict:
         rows = list_rules(s, rules)
         names = {u.id: u.name for u in s.scalars(select(User))}
         pending = [{"id": c.id, "key": c.key, "old": jsonable(c.old_value), "new": jsonable(c.new_value), "reason": c.reason,
-                    "by": names.get(c.proposed_by, "?"), "at": c.proposed_at.isoformat() if c.proposed_at else None}
+                    "by": names.get(c.proposed_by, "?"), "at": c.proposed_at.isoformat() if c.proposed_at else None,
+                    "own": c.proposed_by is not None and c.proposed_by == user.user_id}
                    for c in s.scalars(select(RuleChange).where(RuleChange.status == "pending").order_by(RuleChange.proposed_at))]
         history = [{"key": c.key, "status": c.status, "version": c.new_rules_version,
                     "at": c.decided_at.isoformat() if c.decided_at else None, "by": names.get(c.decided_by or 0, "")}

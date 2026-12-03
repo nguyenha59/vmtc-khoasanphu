@@ -32,13 +32,17 @@ def test_catalog_sources_are_complete(cat: dict) -> None:
 
 
 def test_department_confirmed_minutes_kept(cat: dict) -> None:
-    """Số khoa chốt 12/11: xét nghiệm 30', siêu âm 20', khám 15'."""
+    """Nhóm A XN 90', siêu âm 20', khám 15' (02/12/2026). Group D (PAP/NIPT/GBS) = 15'."""
     s = cat["services"]
     assert (
         s["KHAM"]["minutes_early"],
         s["SA_2D"]["minutes_early"],
         s["XN_MAU"]["minutes_early"],
-    ) == (15, 20, 30)
+    ) == (15, 20, 90)
+    # Group D (kết quả trả sau) chỉ cần 15'
+    assert s["PAP"]["minutes_early"] == 15
+    assert s["TRIPLE_TEST"]["minutes_early"] == 15
+    assert s["NIPT"]["minutes_early"] == 15
 
 
 @pytest.mark.parametrize(
@@ -47,15 +51,21 @@ def test_department_confirmed_minutes_kept(cat: dict) -> None:
         # minutes = tiếp đón 15' + tổng thời gian tối thiểu có nguồn của dịch vụ tính giờ (code tự tính, 17/11/2026)
         ("Chậm kinh", "EARLY_PREG", {"SA_DAU_DO", "BHCG"}, 35),
         ("tkss thường", "POSTPARTUM", {"KHAM"}, 15),
+        # SOI_DICH: bác sĩ lấy mẫu trong lúc khám → chỉ tiếp đón 15' (02/12/2026)
         ("Có khí hư trắng", "GYN", {"SOI_DICH"}, 15),
-        ("làm hs mổ u buồng trứng/khám gây mê", "PREOP", {"XN_TIEN_PHAU", "KHAM_GAY_ME"}, 30),
-        ("Làm hồ sơ LEEP, KH tới 10h", "PROCEDURE", {"THU_THUAT"}, 15),
+        # XN_TIEN_PHAU(105' parallel) + KHAM_GAY_ME(15' sequential) + tiếp đón(15') = 135' (02/12/2026)
+        ("làm hs mổ u buồng trứng/khám gây mê", "PREOP", {"XN_TIEN_PHAU", "KHAM_GAY_ME"}, 135),
+        # PROCEDURE/LEEP: XN_TIEN_PHAU(105') trong parallel group + tiếp đón(15') = 120' (02/12/2026)
+        ("Làm hồ sơ LEEP, KH tới 10h", "PROCEDURE", {"THU_THUAT"}, 120),
         ("tk sau hút buồng/phá thai nội khoa", "POST_ABORTION", {"SA_DAU_DO"}, 35),
         ("39w6d/SA/CTG tới 08h30", "ANC", {"SA_2D", "CTG"}, 65),
         ("17w5d", "ANC", {"TRIPLE_TEST"}, 15),
         ("Thai sớm/Chưa loại trừ chuyển dạ/SA trước", "PRETERM_CHECK", {"SA_2D", "CTG"}, 65),
         ("khám thai", "ANC", {"KHAM"}, 15),
         ("khám thai 28w, đã làm NPDN", "ANC", {"KHAM"}, 15),
+        # SA + XN song song: max(SA 20', XN 75') = 75' + tiếp đón 15' = 90' (KHÔNG cộng dồn 185') (02/12/2026)
+        ("dky goi thai 28w, sa 2D, xet nghiem nuoc tieu", "ANC_PACKAGE", {"SA_2D", "XN_NUOC_TIEU"}, 90),
+        ("tái khám sau LEEP 1 tháng", "POST_PROCEDURE", {"KHAM"}, 15),
     ],
 )
 def test_infer_from_oh_style_notes(
@@ -74,6 +84,21 @@ def test_done_service_not_added(cat: dict) -> None:
 
 def test_post_abortion_follow_up_is_not_a_procedure(cat: dict) -> None:
     assert "THU_THUAT" not in plan("tk sau hút buồng/phá thai nội khoa", cat).codes
+
+
+def test_post_leep_follow_up_no_procedure_no_fasting(cat: dict) -> None:
+    p = plan("tái khám sau LEEP 1 tháng", cat)
+    assert "THU_THUAT" not in p.codes and not p.fasting
+    prep = plan("Chuẩn bị hồ sơ làm LEEP, KH tới 7h30", cat)
+    assert prep.visit_type == "PROCEDURE" and "THU_THUAT" in prep.codes
+
+
+def test_reading_old_results_is_not_a_new_lab(cat: dict) -> None:
+    for note in ("Đọc kết quả xn tuần trước", "doc kq xn", "xem kết quả xét nghiệm máu"):
+        p = plan(note, cat)
+        assert not {"XN_MAU", "XN_NUOC_TIEU"} & set(p.codes), note
+        assert sourced_floor(p, cat)[0] == 15, note
+    assert "XN_MAU" in plan("Khám tiền hôn nhân, xn máu", cat).codes
 
 
 def test_ga_milestones(cat: dict) -> None:
@@ -97,8 +122,8 @@ def test_ai_can_only_add_services(cat: dict) -> None:
     """AI không bỏ được dịch vụ ghi trong ghi chú; AI được thêm dịch vụ trong danh mục."""
     p = plan("39w6d/SA/CTG tới 08h30", cat, ai_visit_type="ANC", ai_services=["KHAM"])
     assert {"SA_2D", "CTG"} <= set(p.codes)
-    p2 = plan("khám thai", cat, ai_services=["DOPPLER", "KHONG_CO"])
-    assert "DOPPLER" in p2.codes and "KHONG_CO" not in p2.codes
+    p2 = plan("khám thai", cat, ai_services=["CTG", "DOPPLER", "KHONG_CO"])
+    assert "CTG" in p2.codes and "DOPPLER" not in p2.codes and "KHONG_CO" not in p2.codes
 
 
 def test_ai_visit_type_does_not_override_specific_rule_type(cat: dict) -> None:
@@ -171,3 +196,7 @@ def test_ai_cannot_pick_package_without_keyword(cat: dict) -> None:
     p = plan("Thai 39w5d CBNV Vinmec 100201", cat, ai_visit_type="ANC_PACKAGE")
     assert p.visit_type == "ANC"
     assert plan("dky gói thai 27w", cat, ai_visit_type="ANC_PACKAGE").visit_type == "ANC_PACKAGE"
+    consult = plan("tư vấn gói sinh thường 34w", cat, ai_visit_type="ANC_PACKAGE",
+                   ai_services=["KHAM", "SA_2D", "XN_MAU", "XN_NUOC_TIEU"])
+    assert consult.visit_type == "ANC" and not {"SA_2D", "XN_MAU", "XN_NUOC_TIEU"} & set(consult.codes)
+    assert sourced_floor(consult, cat)[0] == 15

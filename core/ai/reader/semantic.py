@@ -136,7 +136,10 @@ class OpenAIEmbedder:
         except (requests.RequestException, ValueError, TypeError, KeyError, AttributeError) as e:
             raise LlmError(f"OpenAI embeddings trả phản hồi không dùng được ({type(e).__name__})") from e
         finally:
-            spend_store.settle(SPEND_FILE, reservation, usage=usage_cost, charged=charged)
+            try:
+                spend_store.settle(SPEND_FILE, reservation, usage=usage_cost, charged=charged)
+            except (OSError, ValueError, TypeError, TimeoutError) as e:
+                raise LlmError("Không lưu chi phí embedding được – lùi về local") from e
         return _valid_vectors(vecs, len(texts), "OpenAI embeddings")
 
 
@@ -201,15 +204,20 @@ _INDEX: dict[tuple[str, str], dict[str, list[list[float]]]] = {}
 
 def _index(embedder: Embedder, rules: Rules) -> dict[str, list[list[float]]]:
     protos = prototypes(rules)
-    key = (embedder.name, hashlib.sha256(repr(sorted(protos.items())).encode()).hexdigest())
-    if key not in _INDEX:
-        flat = [(code, t) for code, items in protos.items() for t in items]
-        vecs = embedder.embed([t for _c, t in flat])
-        idx: dict[str, list[list[float]]] = {}
-        for (code, _t), v in zip(flat, vecs, strict=True):
-            idx.setdefault(code, []).append(v)
-        _INDEX[key] = idx
-    return _INDEX[key]
+    proto_hash = hashlib.sha256(repr(sorted(protos.items())).encode()).hexdigest()
+    key = (embedder.name, proto_hash)
+    if key in _INDEX:
+        return _INDEX[key]
+    flat = [(code, t) for code, items in protos.items() for t in items]
+    vecs = embedder.embed([t for _c, t in flat])
+    # Đọc lại tên sau khi embed: HybridEmbedder có thể đã lùi về local trong lúc build index.
+    # Lưu dưới tên THỰC TẾ để tránh nhiễm vectơ local vào cache primary.
+    actual_key = (embedder.name, proto_hash)
+    idx: dict[str, list[list[float]]] = {}
+    for (code, _t), v in zip(flat, vecs, strict=True):
+        idx.setdefault(code, []).append(v)
+    _INDEX[actual_key] = idx
+    return idx
 
 
 @dataclass(frozen=True)

@@ -1,5 +1,5 @@
 # Cấu hình mặc định – MVP. Ngưỡng y khoa phải được bác sĩ duyệt trước khi dùng thật.
-rules_version: "0.23.0"
+rules_version: "0.24.0"
 
 departments_included: ["Phòng khám Sản phụ khoa"]   # [CẦN XÁC NHẬN tên khoa trong file HIS]
 # Chỉ xếp lịch thai kỳ + phụ khoa (người dùng chốt 17/11/2026). File OH không có cột khoa → dòng có ghi chú thuộc
@@ -30,7 +30,7 @@ arrival:
   # File OH: giờ đến sớm nhất = giờ mở cửa − 15' tiếp đón (Vinmec: đến trước 10–15'). Giờ TÍNH RA sớm hơn → đẩy về
   # mức này + Cần xác nhận (OPEN_TIME); giờ BÁC SĨ GHI sớm hơn → giữ giờ bác sĩ + Cần xác nhận.
   clinic_hours: {open: "08:00", close: "17:00", saturday_close: "12:00", sunday: closed}
-  clinic_earliest_arrival: "07:45"
+  clinic_earliest_arrival: "07:00"  # người dùng chốt 02/12/2026
   # Giờ tính ra sớm hơn mức trên ≤ số phút này → tự đẩy về, không cần xác nhận. 0 = luôn cần xác nhận
   # (người dùng chốt 17/11/2026: "8h làm thì cần xác nhận chứ").
   clinic_open_review_gap: 0
@@ -52,7 +52,20 @@ arrival:
   # Mỗi lịch trong ngày tính riêng (giờ hẹn − số phút của lịch đó), lấy giờ sớm nhất.
   # in_note: true → từ khóa cũng được dò trong ghi chú của lịch (bác sĩ dặn làm XN).
   early_by_service:                       # editable, requires_doctor: false
-    - {keywords: ["xét nghiệm", "XN", "lấy máu", "nhịn ăn", "nghiệm pháp", "NPDN", "đường huyết"], minutes: 30, in_note: true}
+    # Nhóm C: OGTT – quy trình 3 lần lấy máu (~150'), nhịn ăn, chỉ sáng sớm (02/12/2026)
+    - {keywords: ["nghiệm pháp", "NPDN", "OGTT", "dung nạp", "75g"], minutes: 165, in_note: true}
+    # Nhóm B: XN tiền phẫu (đông máu, sinh hóa, điện tim, X-quang) – chờ ~90' (02/12/2026)
+    - {keywords: ["tiền phẫu", "hồ sơ mổ", "XN_TIEN_PHAU"], minutes: 120, in_note: true}
+    # Nhóm D: kết quả trả sau (Pap/HPV, Triple/Double test, NIPT, GBS, hormone) – chỉ tiếp đón 15' (02/12/2026)
+    # Đặt TRƯỚC Nhóm A để khớp trước "xét nghiệm" chung (rule_minutes_early lấy khớp đầu tiên theo thứ tự bảng)
+    - {keywords: ["Pap", "HPV", "ThinPrep", "triple test", "triple", "double test", "double",
+                  "NIPT", "GBS", "liên cầu", "hormone", "nội tiết tố", "AMH", "FSH", "LH",
+                  "prolactin", "estrogen", "progesteron", "HIV", "viêm gan B", "viêm gan C",
+                  "giang mai", "beta hCG", "Beta hCG", "BHCG", "hCG"],
+       minutes: 15, in_note: true}
+    # Nhóm A: XN thường quy (công thức máu, nước tiểu, đường huyết) – lấy mẫu 15' + chờ 60' (02/12/2026)
+    # Soi tươi KHÔNG thuộc nhóm này: bác sĩ lấy mẫu ngay khi khám, chỉ cần tiếp đón 15' (người dùng chốt 02/12/2026)
+    - {keywords: ["xét nghiệm", "XN", "lấy máu", "đường huyết", "công thức máu", "nhịn ăn"], minutes: 90, in_note: true}
     - {keywords: ["siêu âm", "SA", "2D", "4D", "hình thái", "doppler", "độ mờ da gáy", "NT"], minutes: 20}
     - {keywords: ["*"], minutes: 15}
   call_note_keywords: ["gọi", "xác nhận", "hỏi lại", "chưa rõ", "đổi lịch", "dời lịch", "?"]
@@ -551,27 +564,33 @@ channels:
   sms: excel                               # excel | mock | test_api
   alert: mock                              # mock | teams_webhook
   yellow_digest_times: ["08:00", "14:00"]
+  # Ca ĐỎ đã gửi mà chưa đóng ("Chưa xử lý", "Đã gọi" chưa xong, "Chờ bác sĩ") sau số phút này, tính từ lần ghi xử
+  # trí / đổi trạng thái gần nhất → gửi lại (rà soát 20/11/2026, L2 + L8: trước đây chỉ gửi một lần, ban đêm / Teams
+  # tắt tiếng thì không ai biết). Mốc 1 = nhắc trực ca, mốc 2 = báo bác sĩ trực. [CẦN XÁC NHẬN] khoa chốt số phút + người nhận mốc 2 (kênh dự phòng ngoài Teams, vd SMS số trực).
+  red_reminder_minutes: [30, 120]
 
 retention_days: 30
 
 # Thuộc tính từng khóa cho màn Cấu hình quy tắc (docs/04 F).
 # group: arrival | forms | thresholds | channels ; basis: căn cứ hiển thị.
+# range: [min, max] – khoảng giá trị cho phép khi đề xuất / duyệt (rà soát 20/11/2026, L4): khóa vận hành điều dưỡng
+# sửa được ngay vẫn không thể đặt giá trị phá lưới an toàn (vd link form sống 10 năm, ngừng gửi form).
 rule_meta:
   arrival.earliest_arrival: {group: arrival, editable: true, requires_doctor: false, basis: "Giờ mở cửa khoa"}
-  arrival.max_minutes_early: {group: arrival, editable: true, requires_doctor: false, basis: "Quy trình điều dưỡng"}
-  arrival.ai_rule_diff_minutes: {group: arrival, editable: true, requires_doctor: false, basis: "docs/04 A4"}
-  arrival.merge_conflict_minutes: {group: arrival, editable: true, requires_doctor: false, basis: "docs/04 A2"}
+  arrival.max_minutes_early: {range: [30, 180], group: arrival, editable: true, requires_doctor: false, basis: "Quy trình điều dưỡng"}
+  arrival.ai_rule_diff_minutes: {range: [5, 60], group: arrival, editable: true, requires_doctor: false, basis: "docs/04 A4"}
+  arrival.merge_conflict_minutes: {range: [60, 360], group: arrival, editable: true, requires_doctor: false, basis: "docs/04 A2"}
   arrival.early_by_service: {group: arrival, editable: true, requires_doctor: false, basis: "Quy trình siêu âm"}
   arrival.call_note_keywords: {group: arrival, editable: true, requires_doctor: false, basis: "docs/04 A5"}
   arrival.fasting_keywords: {group: arrival, editable: true, requires_doctor: false, basis: "docs/04 A2"}
   arrival.late_ga_weeks: {group: arrival, editable: true, requires_doctor: true, basis: "Thai đủ tháng"}
-  arrival.ai_confidence_min: {group: arrival, editable: true, requires_doctor: false, basis: "docs/05 mục 2"}
+  arrival.ai_confidence_min: {range: [0.6, 0.95], group: arrival, editable: true, requires_doctor: true, basis: "Lưới an toàn: AI không chắc → ít nhất Vàng, chuyển người xem (rà soát 20/11, L1)"}
   arrival.waiting_slot: {group: arrival, editable: true, requires_doctor: false, basis: "Quy trình khám chờ của khoa"}
-  forms.min_gap_days: {group: forms, editable: true, requires_doctor: false, basis: "docs/04 B"}
-  forms.skip_if_visit_within_days: {group: forms, editable: true, requires_doctor: false, basis: "docs/04 B"}
+  forms.min_gap_days: {range: [7, 28], group: forms, editable: true, requires_doctor: false, basis: "docs/04 B"}
+  forms.skip_if_visit_within_days: {range: [1, 7], group: forms, editable: true, requires_doctor: false, basis: "docs/04 B"}
   forms.stop_routine_from_ga_weeks: {group: forms, editable: true, requires_doctor: true, basis: "Lịch khám thai"}
-  forms.resend_block_days: {group: forms, editable: true, requires_doctor: false, basis: "docs/04 B"}
-  forms.token_ttl_days: {group: forms, editable: true, requires_doctor: false, basis: "docs/04 B"}
+  forms.resend_block_days: {range: [1, 14], group: forms, editable: true, requires_doctor: false, basis: "docs/04 B"}
+  forms.token_ttl_days: {range: [1, 7], group: forms, editable: true, requires_doctor: false, basis: "docs/04 B"}
   forms.windows: {group: forms, editable: true, requires_doctor: true, basis: "Mốc khám thai định kỳ"}
   forms.modules: {group: forms, editable: true, requires_doctor: true, basis: "Theo dõi bệnh lý"}
   forms.unsure_level: {group: forms, editable: true, requires_doctor: true, basis: "Ngân hàng câu hỏi 0.9: Không chắc ≠ Không"}
@@ -592,12 +611,13 @@ rule_meta:
   trends.sigma_k: {group: thresholds, editable: true, requires_doctor: true, basis: "docs/05 mục 4"}
   trends.min_rise_mmhg: {group: thresholds, editable: true, requires_doctor: true, basis: "docs/05 mục 4"}
   combine.ai_only_escalates: {group: thresholds, editable: false, requires_doctor: true, basis: "Khóa an toàn: AI chỉ nâng mức"}
-  noshow.call_threshold: {group: arrival, editable: true, requires_doctor: false, basis: "docs/04 D"}
-  noshow.sms_threshold: {group: arrival, editable: true, requires_doctor: false, basis: "docs/04 D"}
+  noshow.call_threshold: {range: [0.1, 0.9], group: arrival, editable: true, requires_doctor: false, basis: "docs/04 D"}
+  noshow.sms_threshold: {range: [0.1, 0.9], group: arrival, editable: true, requires_doctor: false, basis: "docs/04 D"}
   channels.sms: {group: channels, editable: true, requires_doctor: false, admin_only: true, basis: "excel | mock | test_api"}
   channels.alert: {group: channels, editable: true, requires_doctor: false, admin_only: true, basis: "mock | teams_webhook"}
+  channels.red_reminder_minutes: {item_range: [5, 240], min_items: 1, group: channels, editable: true, requires_doctor: true, basis: "Nhắc lại ca đỏ chưa xử lý (rà soát 20/11, L2)"}
   channels.yellow_digest_times: {group: channels, editable: true, requires_doctor: false, admin_only: true, basis: "docs/04 C5"}
-  forms.postpartum_grace_days: {group: forms, editable: true, requires_doctor: false, basis: "docs/04 C7"}
+  forms.postpartum_grace_days: {range: [1, 7], group: forms, editable: true, requires_doctor: false, basis: "docs/04 C7"}
   alert_review.downgrade_sample_rate: {group: thresholds, editable: true, requires_doctor: true, basis: "docs/04 C6 – xem lại ca đỏ bị hạ"}
   alert_review.always_review_rule_codes: {group: thresholds, editable: true, requires_doctor: true, basis: "docs/04 C6"}
   alert_review.always_review_concepts: {group: thresholds, editable: true, requires_doctor: true, basis: "docs/04 C6"}

@@ -117,6 +117,23 @@ def _invalid_value(key: str, value: Any, old: Any = None) -> str | None:
     return None
 
 
+def _out_of_range(meta: dict[str, Any] | None, value: Any) -> str | None:
+    """Khóa số có `range: [min, max]` trong rule_meta → giá trị phải nằm trong khoảng (L4 rà soát 20/11/2026)."""
+    meta = meta or {}
+    if isinstance(value, list) and (item := meta.get("item_range")):  # danh sách mốc số (vd nhắc ca đỏ)
+        if len(value) < int(meta.get("min_items", 1)):
+            return f"cần ít nhất {meta.get('min_items', 1)} mốc (không được tắt)"
+        lo, hi = item
+        if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not lo <= v <= hi for v in value):
+            return f"mỗi mốc phải trong khoảng {lo}–{hi}"
+        return None
+    rng = meta.get("range")
+    if not rng or isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    lo, hi = rng
+    return None if lo <= value <= hi else f"phải trong khoảng {lo}–{hi}"
+
+
 def bump_minor(version: str) -> str:
     major, minor, *_ = (version.split(".") + ["0", "0"])[:3]
     return f"{int(major)}.{int(minor) + 1}.0"
@@ -228,7 +245,7 @@ def propose(s: Session, key: str, new_value: Any, reason: str, *, role: str, use
     old = _get(rules.data, key)
     if not _same_shape(old, new_value):
         raise RuleChangeError(f"Giá trị mới không đúng dạng của '{key}' (hiện tại: {old!r}).")
-    if (bad := _invalid_value(key, new_value, old)) is not None:
+    if (bad := _invalid_value(key, new_value, old) or _out_of_range(meta, new_value)) is not None:
         raise RuleChangeError(f"Giá trị mới của '{key}' không hợp lệ: {bad}.")
     if not reason.strip():
         raise RuleChangeError("Cần ghi lý do thay đổi.")
@@ -277,7 +294,9 @@ def _apply(s: Session, ch: RuleChange, rules: Rules, user_id: int | None, auto: 
     if now_value != ch.old_value:  # đề xuất lập trên giá trị cũ – một thay đổi khác đã được áp dụng sau đó
         raise RuleConflict(f"Giá trị hiện hành của '{ch.key}' là {now_value!r}, khác giá trị lúc đề xuất "
                            f"({ch.old_value!r}). Từ chối yêu cầu này và đề xuất lại trên giá trị mới.")
-    if (bad := _invalid_value(ch.key, ch.new_value, _get(current.data, ch.key))) is not None:  # yêu cầu cũ
+    meta_now = current.get("rule_meta", {}).get(ch.key)
+    if (bad := _invalid_value(ch.key, ch.new_value, _get(current.data, ch.key))
+            or _out_of_range(meta_now, ch.new_value)) is not None:  # yêu cầu cũ / khoảng cho phép mới
         raise RuleChangeError(f"Giá trị của '{ch.key}' không hợp lệ: {bad} – từ chối yêu cầu này.")
     before = Path(rules.path).read_text(encoding="utf-8")
     version = write_rule(rules.path, ch.key, ch.new_value)
@@ -294,6 +313,8 @@ def approve(s: Session, change_id: int, *, role: str, user_id: int | None, rules
     ch = s.get(RuleChange, change_id)
     if ch is None or ch.status != "pending":
         raise RuleChangeError("Yêu cầu không tồn tại hoặc đã xử lý.")
+    if user_id is not None and ch.proposed_by == user_id:  # nguyên tắc 2 người: ngưỡng lâm sàng cần người thứ hai
+        raise PermissionDenied("Không được tự duyệt đề xuất của chính mình – cần một bác sĩ khác duyệt.")
     from core.quality import blocking_gate
 
     failed, unmeasured = blocking_gate(s)

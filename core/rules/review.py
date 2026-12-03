@@ -22,7 +22,7 @@ REASON_LABELS = {
     "CONFLICT": "Hai lịch cùng ngày cách nhau hơn 3 tiếng hoặc lịch muộn cần nhịn ăn – một tin nhắn chỉ báo giờ sớm nhất",
     "RECHECK": "Đã xác nhận lần trước nhưng tính lại ra giờ / dịch vụ khác – xác nhận lại",
     "SHARED_PHONE": "Hai khách khác nhau dùng chung số điện thoại – xác nhận người nhận tin",
-    "FASTING_CHECK": "Chỉ ghi chuẩn bị hồ sơ thủ thuật – hỏi lại hôm nay có làm / có nhịn ăn không",
+    "FASTING_CHECK": "Dịch vụ cần nhịn ăn; ghi chú chuẩn bị hồ sơ – xác nhận hôm nay có làm thủ thuật không",
     "AI_RULE_DIFF": "AI và quy tắc lệch nhau",
     "WAITING_NOTE_TIME": "Khám chờ nhưng ghi chú có giờ đến",
     "WAITING_MIXED": "Khám chờ kèm lịch giờ thật lệch nhiều",

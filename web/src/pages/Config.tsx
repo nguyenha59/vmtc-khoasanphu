@@ -14,7 +14,7 @@ type Rule = { key: string; value: unknown; basis: string; requires_doctor: boole
 type Data = {
   rules_version: string; can_approve: boolean;
   groups: { key: string; label: string; rules: Rule[] }[];
-  pending: { id: number; key: string; old: unknown; new: unknown; reason: string; by: string; at: string | null }[];
+  pending: { id: number; key: string; old: unknown; new: unknown; reason: string; by: string; at: string | null; own?: boolean }[];
   history: { key: string; status: string; version: string | null; at: string | null; by: string }[];
   his: { columns: { name: string; field: string; required: boolean }[]; date_format: string; time_format: string };
 };
@@ -60,7 +60,12 @@ export function Config() {
                     <Text size="sm"><Code>{show(c.old)}</Code> → <Code color="brand.1">{show(c.new)}</Code></Text>
                     <Text size="xs" c="dimmed" mt={4}>Lý do: {c.reason || "—"} · {c.by} · {fmtDateTime(c.at)}</Text>
                   </div>
-                  {data.can_approve ? (
+                  {data.can_approve && c.own ? (
+                    <Group gap="xs">
+                      <Text size="xs" c="dimmed">Đề xuất của bạn – cần một bác sĩ khác duyệt</Text>
+                      <Button size="xs" variant="light" color="danger" leftSection={<IconX size={14} />} onClick={() => decide.mutate({ id: c.id, action: "reject" })}>Rút lại</Button>
+                    </Group>
+                  ) : data.can_approve ? (
                     <Group gap="xs">
                       <Button size="xs" color="ok" leftSection={<IconCheck size={14} />} onClick={() => decide.mutate({ id: c.id, action: "approve" })}>Duyệt</Button>
                       <Button size="xs" variant="light" color="danger" leftSection={<IconX size={14} />} onClick={() => decide.mutate({ id: c.id, action: "reject" })}>Từ chối</Button>

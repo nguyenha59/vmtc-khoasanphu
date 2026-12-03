@@ -62,7 +62,9 @@ def knowledge_block(catalog: dict[str, Any]) -> str:
     lines.append("Dịch vụ (services):")
     for code, svc in catalog["services"].items():
         kws = ", ".join(svc.get("keywords", [])[:6])
-        lines.append(f"- {code}: {svc['name']}" + (f" (viết: {kws})" if kws else ""))
+        note_only = code in (catalog.get("visit_flow") or {}).get("explicit_only_services", [])
+        lines.append(f"- {code}: {svc['name']}" + (f" (viết: {kws})" if kws else "")
+                     + (" – chỉ chọn khi ghi chú / cột dịch vụ ghi rõ" if note_only else ""))
     lines.append("Mốc tuần thai (chỉ khám thai định kỳ):")
     for m in catalog.get("ga_milestones", []):
         src = (srcs.get(m["source"]) or {}).get("title", m["source"])
@@ -83,6 +85,19 @@ class Extraction:
     model: str = ""
     prompt_version: str = ""
     raw: dict[str, Any] = field(default_factory=dict)
+
+
+_knowledge_block_cache: tuple[str, str] = ("", "")  # (catalog_version, block_text)
+
+
+def _cached_knowledge_block() -> str:
+    """Trả chuỗi knowledge block; tái tạo chỉ khi version danh mục thay đổi."""
+    catalog = load_visit_services(copy_data=False)
+    ver = str(catalog.get("version", ""))
+    global _knowledge_block_cache
+    if _knowledge_block_cache[0] != ver:
+        _knowledge_block_cache = (ver, knowledge_block(catalog))
+    return _knowledge_block_cache[1]
 
 
 @lru_cache(maxsize=1)
@@ -116,7 +131,7 @@ def _shot_appt_time(explicit: str | None) -> str:
 def build_prompt(masked_note: str, services: list[str], appt_time: time) -> tuple[str, str]:
     template, version = prompt_text("note_extractor")
     template = template.replace("{fewshot}", _fewshot_block())
-    template = template.replace("{knowledge}", knowledge_block(load_visit_services()))
+    template = template.replace("{knowledge}", _cached_knowledge_block())
     payload = {"note": masked_note, "services": services, "appt_time": appt_time.strftime("%H:%M")}
     return render_prompt(template, payload), version
 
@@ -141,7 +156,7 @@ def extract(
         runs, temp = 1, 0.0
     else:
         runs, temp = int(llm["consistency_runs_note"]), float(llm["temperature"])
-    catalog = load_visit_services()
+    catalog = load_visit_services(copy_data=False)
     votes = run_votes(client, prompt, note_schema(catalog), runs, temp)
     # Phiếu có explicit_arrival_time không xuất hiện trong ghi chú = bịa / chép giờ hẹn → loại, tính như lỗi.
     grounded = []
@@ -233,7 +248,7 @@ def heuristic_extract(note: str) -> dict[str, Any]:
         early = min(int(m.group(1)) * 60, 120)
     explicit = find_explicit_time(note)
     ga = find_ga(note)
-    catalog = load_visit_services()
+    catalog = load_visit_services(copy_data=False)
     risks = [k for k, words in _RISK_WORDS.items() if any(re.search(rf"\b{w}\b", plain) for w in words)]
     return {
         "explicit_arrival_time": explicit.strftime("%H:%M") if explicit else None,

@@ -41,7 +41,8 @@ def test_pii_masked(text, secret):
 @pytest.mark.parametrize(
     "text",
     ["đường huyết đói 5.6", "tiểu đường thai kỳ", "HPV duong tinh 16", "quan trọng: nhịn ăn", "duong huyet cao",
-     "ở nhà nghỉ ngơi", "HA 140/90", "kết quả XN ngày 05/11/2026", "TK 20/11", "thai 33+2", "khám lúc 7h30"],
+     "ở nhà nghỉ ngơi", "HA 140/90", "kết quả XN ngày 05/11/2026", "TK 20/11", "thai 33+2", "khám lúc 7h30",
+     "26w, nghiệm pháp đường 75g, nhịn đói từ 21h", "NPDN đường 75 g"],
 )
 def test_medical_text_not_masked(text):
     assert m(text).text == text

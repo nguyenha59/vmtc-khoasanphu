@@ -1,4 +1,4 @@
-# Giờ đến cập nhật 18/11/2026: siêu âm 20', 4D/NT 30' (người dùng chốt).
+# Cập nhật 02/12/2026: XN + SA song song; không tự thêm Doppler từ mốc tuần thai.
 # 20 ca của file demo his_oh_demo_2026-11-18 (GIẢ) – đáp án theo luật đã chốt 17/11/2026 (hồi quy).
 version: 1.0.0
 cases:
@@ -10,8 +10,7 @@ cases:
   - SA_2D
   - XN_MAU
   - XN_NUOC_TIEU
-  arrival: '08:25'
-  review: true  # 18/11: xét nghiệm máu / nước tiểu → cần xác nhận (có chờ kết quả không)
+  arrival: '07:30'  # tiếp đón 15' + max(XN 75', SA 20') = 90'; thời lượng XN đã chốt
 - id: 102
   appt: '14:30'
   note: Có khí hư trắng
@@ -47,14 +46,15 @@ cases:
   services:
   - KHAM_GAY_ME
   - XN_TIEN_PHAU
-  arrival: 08:30
+  arrival: '07:00'
+  review: true
 - id: 107
   appt: '11:00'
   note: Khám mốc 31 tuần
   visit: ANC
   services:
-  - DOPPLER
-  arrival: '10:25'
+  - KHAM
+  arrival: '10:45'
 - id: 108
   appt: '10:30'
   note: Siêu âm 4d tuần 31
@@ -76,7 +76,7 @@ cases:
   services:
   - THU_THUAT
   arrival: '10:00'
-  review: true  # 18/11: chỉ chuẩn bị hồ sơ LEEP → hỏi lại nhịn ăn
+  review: true  # vẫn ghi Có ở Nhịn ăn; xác nhận hôm nay có làm thủ thuật
 - id: 111
   appt: '11:00'
   note: Thai sớm/Chưa loại trừ chuyển dạ /SA trước
@@ -92,8 +92,7 @@ cases:
   visit: ANC
   services:
   - SA_4D
-  arrival: 07:45
-  review: true
+  arrival: '07:15'
 - id: 113
   appt: 09:30
   note: Thai 39w5d CBNV Vinmec 100201
